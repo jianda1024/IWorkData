@@ -6,7 +6,7 @@ from typing import NamedTuple
 import pandas as pd
 
 
-# region ====== 数据模型层 (Mod) ======
+# region ======  数据模型层  ======
 class ModBar:
     __slots__ = ('datetime', 'bar',
                  'sma', 'macd', 'atr',
@@ -23,26 +23,6 @@ class ModBar:
         self.atr: ModATR | None = None
         self.obv: ModOBV | None = None
         self.rsi: ModRSI | None = None
-
-
-class ModKLine:
-    __slots__ = ('volume', 'money', 'price', 'open', 'high', 'low', 'close')
-
-    def __init__(self, bar):
-        self.volume = round(float(bar.volume), 3)  # 交易量
-        self.money = round(float(bar._base.money), 3)  # 交易金额
-        self.price = round(float(bar.price), 3)  # 最新价
-        self.close = round(float(bar.close), 3)  # 收盘价
-        self.open = round(float(bar.open), 3)  # 开盘价
-        self.high = round(float(bar.high), 3)  # 最高价
-        self.low = round(float(bar.low), 3)  # 最低价
-
-    def agg(self, bar):
-        self.volume = round(self.volume + float(bar.volume), 3)
-        self.money = round(self.money + float(bar._base.money), 3)
-        self.close = round(float(bar.close), 3)
-        self.high = round(max(self.high, float(bar.high)), 3)
-        self.low = round(min(self.low, float(bar.low), 3))
 
 
 class ModPos:
@@ -74,6 +54,26 @@ class ModPos:
         return round(self.total_amount * self.cost_price, 3)  # 本金
 
 
+class ModKLine:
+    __slots__ = ('volume', 'money', 'price', 'open', 'high', 'low', 'close')
+
+    def __init__(self, bar):
+        self.volume = round(float(bar.volume), 3)  # 交易量
+        self.money = round(float(bar._base.money), 3)  # 交易金额
+        self.price = round(float(bar.price), 3)  # 最新价
+        self.close = round(float(bar.close), 3)  # 收盘价
+        self.open = round(float(bar.open), 3)  # 开盘价
+        self.high = round(float(bar.high), 3)  # 最高价
+        self.low = round(float(bar.low), 3)  # 最低价
+
+    def agg(self, bar):
+        self.volume = round(self.volume + float(bar.volume), 3)
+        self.money = round(self.money + float(bar._base.money), 3)
+        self.close = round(float(bar.close), 3)
+        self.high = round(max(self.high, float(bar.high)), 3)
+        self.low = round(min(self.low, float(bar.low), 3))
+
+
 class ModMACD(NamedTuple):
     fast: float = 0.0
     slow: float = 0.0
@@ -88,9 +88,10 @@ class ModATR(NamedTuple):
 
 
 class ModAVL(NamedTuple):
-    money: float = 0.0  # 当日累计成交额
-    volume: float = 0.0  # 当日累计成交量
-    price: float = 0.0  # 成交量加权平均价（AVL）
+    sum_money: float = 0.0  # 当日成交额总和
+    sum_volume: float = 0.0  # 当日成交量总和
+    win_vwap: float = 0.0  # 目标成交量：成交量加权平均价
+    acc_vwap: float = 0.0  # 当日：成交量加权平均价
 
 
 class ModOBV(NamedTuple):
@@ -104,25 +105,23 @@ class ModRSI(NamedTuple):
     val: float | None = None  # None 表示数据不足、RSI 无效
 
 
+class Mode(Enum):
+    QTY = 'ByQTY'  # 按数量交易
+    AMT = 'ByAMT'  # 按金额交易
+    HOLD = 'Hold'  # 不交易
+
+
+class Status(Enum):
+    INIT = "init"  # 初始状态
+    BULL_TREND = "bull_trend"  # 多头趋势
+    BULL_DECAY = "bull_decay"  # 多头衰竭
+    BEAR_TREND = "bear_trend"  # 空头趋势
+    BEAR_DECAY = "bear_decay"  # 空头衰竭
+    RANGE_WAVE = "range_wave"  # 震荡
+
+
 # endregion
-# region ====== 技术指标层 (Ind) ======
-class IndSMA:
-    @classmethod
-    def calc(cls, bars: list, periods: list):
-        if not bars: return
-        length = len(bars)
-        cur_sma = bars[-1].sma
-        tmp_avg = None
-
-        for p in periods:
-            if length > p:
-                cur_sma[p] = sum([b.bar.close for b in bars[-p:]]) / p
-            else:
-                if tmp_avg is None:
-                    tmp_avg = sum([b.bar.close for b in bars]) / length
-                cur_sma[p] = tmp_avg
-
-
+# region ======  技术指标层  ======
 class IndMACD:
     @classmethod
     def calc(cls, bars: list, fast_period=12, slow_period=26, sign_period=9):
@@ -143,21 +142,47 @@ class IndMACD:
         cur.macd = ModMACD(fast=fast, slow=slow, dif=dif, dea=dea, val=val)
 
 
-class IndAVl:
+class IndSMA:
     @classmethod
-    def calc(cls, bars: list):
+    def calc(cls, bars: list, periods: list):
+        if not bars: return
+        length = len(bars)
+        cur_sma = bars[-1].sma
+        tmp_avg = None
+
+        for p in periods:
+            if length > p:
+                cur_sma[p] = sum([b.bar.close for b in bars[-p:]]) / p
+            else:
+                if tmp_avg is None:
+                    tmp_avg = sum([b.bar.close for b in bars]) / length
+                cur_sma[p] = tmp_avg
+
+
+class IndAVL:
+    @classmethod
+    def calc(cls, bars: list, vol_window: float, max_bars: int = 60):
         if not bars: return
         cur = bars[-1]
 
+        win_money = 0.0
+        win_volume = 0.0
+        for b in reversed(bars[-max_bars:]):
+            win_money += b.bar.money
+            win_volume += b.bar.volume
+            if win_volume >= vol_window > 0:
+                break
+        win_vwap = round(win_money / win_volume, 3) if win_volume > 0 else cur.bar.close
+
         if len(bars) == 1:
-            money = cur.bar.money
-            volume = cur.bar.volume
+            sum_money = cur.bar.money
+            sum_volume = cur.bar.volume
         else:
             pre_avl = bars[-2].avl
-            money = pre_avl.money + cur.bar.money
-            volume = pre_avl.volume + cur.bar.volume
-        price = round(money / volume, 3) if volume else cur.bar.close
-        cur.avl = ModAVL(money=money, volume=volume, price=price)
+            sum_money = pre_avl.sum_money + cur.bar.money
+            sum_volume = pre_avl.sum_volume + cur.bar.volume
+        acc_vwap = round(sum_money / sum_volume, 3) if sum_volume > 0 else cur.bar.close
+        cur.avl = ModAVL(sum_money=sum_money, sum_volume=sum_volume, win_vwap=win_vwap, acc_vwap=acc_vwap)
 
 
 class IndATR:
@@ -250,14 +275,38 @@ class IndRSI:
 
 ## 卡尔曼滤波趋势、R平方与斜率双特征控制
 # endregion
-# region ====== 策略逻辑层 (Stg) ======
-class Status(Enum):
-    INIT = "init"  # 初始状态
-    BULL_TREND = "bull_trend"  # 多头趋势
-    BULL_DECAY = "bull_decay"  # 多头衰竭
-    BEAR_TREND = "bear_trend"  # 空头趋势
-    BEAR_DECAY = "bear_decay"  # 空头衰竭
-    RANGE_WAVE = "range_wave"  # 震荡
+# region ======  策略逻辑层  ======
+class Act:
+    __slots__ = ('symbol', 'mode', 'value', 'limit_price', 'clear_first', 'market_bill', 'description')
+
+    def __init__(self, symbol: str, mode=Mode.HOLD, value=None):
+        self.symbol = symbol  # 股票代码
+        self.mode = mode  # 交易模式：QTY、ATM
+        self.value = value  # 交易的股数或金额
+        self.limit_price: float | None = None
+        self.clear_first: bool = False
+        self.market_bill: bool = False
+        self.description: str = ""
+
+    def limit(self, price: float):
+        """设置限价"""
+        self.limit_price = price
+        return self
+
+    def clear(self):
+        """标记为：先撤销挂单"""
+        self.clear_first = True
+        return self
+
+    def market(self):
+        """标记为：市价单"""
+        self.market_bill = True
+        return self
+
+    def desc(self, desc: str):
+        """描述说明"""
+        self.description = desc
+        return self
 
 
 class Stg:
@@ -314,18 +363,15 @@ class StgRangeWave(Stg):
 
 
 # endregion
-# region ========  环境和配置  ========
-class Var:
+# region ======  行情和交易  ======
+class Cfg:
     base_fund = 3000  # 交易基础金额（元）
 
 
 class Env:
     markets: dict[str, Market] = {}
-    traders: dict[str, Trader] = {}
 
 
-# endregion
-# region ========  行情和交易  ========
 class Market:
     def __init__(self, symbol: str):
         self.symbol = symbol  # 股票代码
@@ -334,47 +380,78 @@ class Market:
         self.dayBar: ModBar | None = None  # 当前日K
         self.curPos: ModPos | None = None  # 当前持仓
         self.status: Status | None = None  # 当前状态
+        self.ctxVar = {}  # 上下文参数
 
-    def prepare(self, day_df: pd.DataFrame):
+    def init(self, day_df: pd.DataFrame):
         self.status = Status.INIT
         for _, row in day_df.iterrows():
             self.dayBus.append(ModBar(row))
-            self.day_calc(self.dayBus)
         return self
 
-    def running(self, pos, bar):
+    def next(self, pos, bar):
         self.minBus.append(ModBar(bar))
-        self.min_calc(self.minBus)
         if self.dayBar is None:
             self.dayBar = ModBar(bar)
             self.curPos = ModPos(pos)
         else:
             self.dayBar.bar.agg(bar)
             self.curPos.update(pos)
-        if bar.datetime.minute % 10 == 0:
-            bars = [*self.dayBus, self.dayBar]
-            self.day_calc(bars)
+
+
+class Solver:
+    @classmethod
+    def init(cls, mkt: Market):
+        bars = []
+        for bar in mkt.dayBus:
+            bars.append(bar)
+            cls.calc_day(bars)
+        avg_vol_20 = sum(b.bar.volume for b in bars[-20:]) / min(len(bars), 20)
+        mkt.ctxVar['vol_window'] = avg_vol_20 / 240 * 30
+
+    @classmethod
+    def next(cls, mkt: Market):
+        cls.calc_min(mkt)
+        bar = mkt.minBus[-1]
+        if bar.datetime.minute % 15 == 0:
+            bars = [*mkt.dayBus, mkt.dayBar]
+            cls.calc_day(bars)
 
     @staticmethod
-    def day_calc(bars: list):
+    def calc_day(bars: list):
         IndMACD.calc(bars, 12, 26, 9)
         IndATR.calc(bars, 14)
         IndOBV.calc(bars, 20)
         IndRSI.calc(bars, 14)
 
     @staticmethod
-    def min_calc(bars: list):
+    def calc_min(mkt: Market):
+        bars = mkt.minBus
         IndMACD.calc(bars, 12, 26, 9)
-        IndAVl.calc(bars)
+        IndAVL.calc(bars, mkt.ctxVar.get('vol_window'))
         IndATR.calc(bars, 14)
 
 
 class Trader:
-    pass
+    @classmethod
+    def exec(cls, act: Act):
+        if act.mode == Mode.HOLD:
+            return
+        if not act.value:
+            return
+        if act.clear_first:
+            return
+        if act.mode == Mode.AMT:
+            order_value(act.symbol, act.value, act.limit_price)
+            return
+        if act.mode == Mode.QTY:
+            if act.market_bill:
+                order_market(act.symbol, act.value, 0, act.limit_price)
+            else:
+                order(act.symbol, act.value, act.limit_price)
 
 
 # endregion
-# region ======== PTrade 框架 ========
+# region ====== PTrade 环境 ======
 def initialize(context):
     """启动时执行一次"""
     pass
@@ -388,7 +465,9 @@ def before_trading_start(context, data):
     day_history = get_history(250, frequency='1d', security_list=all_codes, fq='dypre')
     for code in all_codes:
         day_df = day_history.query(f'code in ["{code}"]')
-        Env.markets[code] = Market(code).prepare(day_df)
+        market = Market(code).init(day_df)
+        Solver.init(market)
+        Env.markets[code] = market
 
 
 def handle_data(context, data):
@@ -399,7 +478,8 @@ def handle_data(context, data):
     for symbol, market in Env.markets.items():
         bar = data[symbol]
         pos = positions.get(symbol)
-        market.running(pos, bar)
+        market.next(pos, bar)
+        Solver.next(market)
 
 
 def after_trading_end(context, data):
