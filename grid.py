@@ -6,7 +6,64 @@ from typing import NamedTuple
 import pandas as pd
 
 
+# region ======  公共基础层  ======
+class Mode(Enum):
+    QTY = 'ByQTY'  # 按数量交易
+    AMT = 'ByAMT'  # 按金额交易
+    HOLD = 'Hold'  # 不交易
+
+
+class Status(Enum):
+    INIT = "init"  # 初始状态
+    DONE = "done"  # 结束状态
+    BULL_TREND = "bull_trend"  # 多头趋势
+    BULL_DECAY = "bull_decay"  # 多头衰竭
+    BEAR_TREND = "bear_trend"  # 空头趋势
+    BEAR_DECAY = "bear_decay"  # 空头衰竭
+    RANGE_WAVE = "range_wave"  # 震荡
+
+
+# endregion
 # region ======  数据模型层  ======
+class Action:
+    __slots__ = ('code', 'mode', 'value', 'remark', 'limit_price', 'is_clr_first', 'is_mkt_order', 'next_status')
+
+    def __init__(self, code: str, mode=Mode.HOLD, value=0.0):
+        self.code = code  # 股票代码
+        self.mode = mode  # 交易模式：QTY、ATM
+        self.value = value  # 交易的股数或金额
+        self.remark: str = ""  # 描述说明
+        self.limit_price: float | None = None  # 保护限价
+        self.is_clr_first: bool = False  # 是否先撤销挂单
+        self.is_mkt_order: bool = False  # 是否市价单
+        self.next_status: Status | None = None  # 下一个状态
+
+    def log(self, remark: str):
+        """描述说明"""
+        self.remark = remark
+        return self
+
+    def limit(self, price: float):
+        """设置限价"""
+        self.limit_price = price
+        return self
+
+    def clear(self):
+        """标记为：先撤销挂单"""
+        self.is_clr_first = True
+        return self
+
+    def market(self):
+        """标记为：市价单"""
+        self.is_mkt_order = True
+        return self
+
+    def next(self, status: Status):
+        """下一状态"""
+        self.next_status = status
+        return self
+
+
 class ModBar:
     __slots__ = ('datetime', 'bar',
                  'sma', 'macd', 'atr',
@@ -103,21 +160,6 @@ class ModRSI(NamedTuple):
     gain: float = 0.0
     loss: float = 0.0
     val: float | None = None  # None 表示数据不足、RSI 无效
-
-
-class Mode(Enum):
-    QTY = 'ByQTY'  # 按数量交易
-    AMT = 'ByAMT'  # 按金额交易
-    HOLD = 'Hold'  # 不交易
-
-
-class Status(Enum):
-    INIT = "init"  # 初始状态
-    BULL_TREND = "bull_trend"  # 多头趋势
-    BULL_DECAY = "bull_decay"  # 多头衰竭
-    BEAR_TREND = "bear_trend"  # 空头趋势
-    BEAR_DECAY = "bear_decay"  # 空头衰竭
-    RANGE_WAVE = "range_wave"  # 震荡
 
 
 # endregion
@@ -276,119 +318,91 @@ class IndRSI:
 ## 卡尔曼滤波趋势、R平方与斜率双特征控制
 # endregion
 # region ======  策略逻辑层  ======
-class Act:
-    __slots__ = ('symbol', 'mode', 'value', 'limit_price', 'clear_first', 'market_bill', 'description')
-
-    def __init__(self, symbol: str, mode=Mode.HOLD, value=None):
-        self.symbol = symbol  # 股票代码
-        self.mode = mode  # 交易模式：QTY、ATM
-        self.value = value  # 交易的股数或金额
-        self.limit_price: float | None = None
-        self.clear_first: bool = False
-        self.market_bill: bool = False
-        self.description: str = ""
-
-    def limit(self, price: float):
-        """设置限价"""
-        self.limit_price = price
-        return self
-
-    def clear(self):
-        """标记为：先撤销挂单"""
-        self.clear_first = True
-        return self
-
-    def market(self):
-        """标记为：市价单"""
-        self.market_bill = True
-        return self
-
-    def desc(self, desc: str):
-        """描述说明"""
-        self.description = desc
-        return self
-
-
 class Stg:
-    def next_state(self):
-        pass
+    @staticmethod
+    def match(mkt: Market) -> bool:
+        return False
 
-    def execute(self):
-        pass
-
-
-class StgInit(Stg):
-    def next_state(self):
-        pass
-
-    def execute(self):
-        pass
+    @staticmethod
+    def apply(mkt: Market) -> Action:
+        return Action("")
 
 
 class StgBullTrend(Stg):
-    def next_state(self):
-        pass
+    @staticmethod
+    def match(mkt: Market) -> bool:
+        return False
 
-    def execute(self):
-        pass
+    @staticmethod
+    def apply(mkt: Market) -> Action:
+        return Action("")
 
 
 class StgBullDecay(Stg):
-    def next_state(self):
-        pass
+    @staticmethod
+    def match(mkt: Market) -> bool:
+        return False
 
-    def execute(self):
-        pass
+    @staticmethod
+    def apply(mkt: Market) -> Action:
+        return Action("")
 
 
 class StgBearTrend(Stg):
-    def next_state(self):
-        pass
+    @staticmethod
+    def match(mkt: Market) -> bool:
+        return False
 
-    def execute(self):
-        pass
+    @staticmethod
+    def apply(mkt: Market) -> Action:
+        return Action("")
 
 
 class StgBearDecay(Stg):
-    def next_state(self):
-        pass
+    @staticmethod
+    def match(mkt: Market) -> bool:
+        return False
 
-    def execute(self):
-        pass
+    @staticmethod
+    def apply(mkt: Market) -> Action:
+        return Action("")
 
 
 class StgRangeWave(Stg):
-    def next_state(self):
-        pass
+    @staticmethod
+    def match(mkt: Market) -> bool:
+        return False
+
+    @staticmethod
+    def apply(mkt: Market) -> Action:
+        return Action("")
+
+
+# endregion
+# region ======  环境和配置  ======
+class Env:
+    markets: dict[str, Market] = {}  # 股票行情
+    is_live_env = False  # 是否实盘环境
 
 
 # endregion
 # region ======  行情和交易  ======
-class Cfg:
-    base_fund = 3000  # 交易基础金额（元）
-
-
-class Env:
-    markets: dict[str, Market] = {}
-
-
 class Market:
     def __init__(self, symbol: str):
-        self.symbol = symbol  # 股票代码
+        self.symbol: str = symbol  # 股票代码
         self.dayBus: list[ModBar] = []  # 日线数据
         self.minBus: list[ModBar] = []  # 分钟数据
         self.dayBar: ModBar | None = None  # 当前日K
         self.curPos: ModPos | None = None  # 当前持仓
-        self.status: Status | None = None  # 当前状态
+        self.status: Status = Status.INIT  # 当前状态
         self.ctxVar = {}  # 上下文参数
 
     def init(self, day_df: pd.DataFrame):
-        self.status = Status.INIT
         for _, row in day_df.iterrows():
             self.dayBus.append(ModBar(row))
         return self
 
-    def next(self, pos, bar):
+    def push(self, pos, bar):
         self.minBus.append(ModBar(bar))
         if self.dayBar is None:
             self.dayBar = ModBar(bar)
@@ -409,7 +423,7 @@ class Solver:
         mkt.ctxVar['vol_window'] = avg_vol_20 / 240 * 30
 
     @classmethod
-    def next(cls, mkt: Market):
+    def calc(cls, mkt: Market):
         cls.calc_min(mkt)
         bar = mkt.minBus[-1]
         if bar.datetime.minute % 15 == 0:
@@ -431,23 +445,98 @@ class Solver:
         IndATR.calc(bars, 14)
 
 
+class Runner:
+    breakers: list[type[Stg]] = []
+    stg_dict: dict[Status, type[Stg]] = {
+        Status.BULL_TREND: StgBullTrend,
+        Status.BULL_DECAY: StgBullDecay,
+        Status.BEAR_TREND: StgBearTrend,
+        Status.BEAR_DECAY: StgBearDecay,
+        Status.RANGE_WAVE: StgRangeWave,
+    }
+
+    @classmethod
+    def eval(cls, mkt: Market) -> Action:
+        if mkt.status == Status.DONE:
+            return Action(mkt.symbol)
+
+        # 熔断策略
+        for breaker in cls.breakers:
+            if breaker.match(mkt):
+                action = breaker.apply(mkt)
+                cls._swap_status(mkt, action.next_status)
+                return action
+
+        # 定时检测状态
+        cur_time = mkt.minBus[-1].datetime
+        if mkt.status == Status.INIT or cur_time.minute % 15 == 0:
+            new_status = cls._pick_status(mkt)
+            cls._swap_status(mkt, new_status)
+
+        # 执行当前状态策略
+        stg = cls.stg_dict.get(mkt.status)
+        if stg is None:
+            return Action(mkt.symbol)
+        return stg.apply(mkt)
+
+    @staticmethod
+    def _swap_status(mkt: Market, new_status: Status | None):
+        if new_status is not None and mkt.status != new_status:
+            log.info(f"[{mkt.symbol:<9}] | status: {mkt.status} -> {new_status}")
+            mkt.status = new_status
+
+    @classmethod
+    def _pick_status(cls, mkt: Market):
+        if StgBullTrend.match(mkt):
+            return Status.BULL_TREND
+        if StgBullDecay.match(mkt):
+            return Status.BULL_DECAY
+        if StgBearTrend.match(mkt):
+            return Status.BEAR_TREND
+        if StgBearDecay.match(mkt):
+            return Status.BEAR_DECAY
+        return Status.RANGE_WAVE
+
+
 class Trader:
     @classmethod
-    def exec(cls, act: Act):
-        if act.mode == Mode.HOLD:
+    def exec(cls, act: Action):
+        if not act or act.mode == Mode.HOLD:
             return
-        if not act.value:
+        if act.remark:
+            log.info(f"[{act.code:<9}] | mode={act.mode.name:<6} | value={act.value:>8} | {act.remark}")
+        if Env.is_live_env:
+            cls._exec_live(act)
+        else:
+            cls._exec_test(act)
+
+    @classmethod
+    def _exec_test(cls, action: Action):
+        if not action.value:
             return
-        if act.clear_first:
+        if action.is_mkt_order and action.mode == Mode.QTY:
+            pass
+        elif action.mode == Mode.AMT:
+            pass
+        elif action.mode == Mode.QTY:
+            pass
+
+    @classmethod
+    def _exec_live(cls, action: Action):
+        if action.is_clr_first:
+            for item in get_open_orders(action.code) or []:
+                cancel_order(item)
+        if not action.value:
             return
-        if act.mode == Mode.AMT:
-            order_value(act.symbol, act.value, act.limit_price)
-            return
-        if act.mode == Mode.QTY:
-            if act.market_bill:
-                order_market(act.symbol, act.value, 0, act.limit_price)
-            else:
-                order(act.symbol, act.value, act.limit_price)
+        if action.is_mkt_order and action.mode == Mode.QTY:
+            # 市价委托，按股数
+            order_market(action.code, action.value, limit_price=action.limit_price, market_type=0)
+        elif action.mode == Mode.AMT:
+            # 限价委托，按金额
+            order_value(action.code, action.value, limit_price=action.limit_price)
+        elif action.mode == Mode.QTY:
+            # 限价委托，按股数
+            order(action.code, action.value, limit_price=action.limit_price)
 
 
 # endregion
@@ -478,8 +567,12 @@ def handle_data(context, data):
     for symbol, market in Env.markets.items():
         bar = data[symbol]
         pos = positions.get(symbol)
-        market.next(pos, bar)
-        Solver.next(market)
+        if not bar:
+            continue
+        market.push(pos, bar)
+        Solver.calc(market)
+        action = Runner.eval(market)
+        Trader.exec(action)
 
 
 def after_trading_end(context, data):
