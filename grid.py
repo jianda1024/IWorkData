@@ -55,44 +55,44 @@ class ModPos:
 
 
 class ModBar:
-    __slots__ = ('datetime', 'cell',
+    __slots__ = ('datetime', 'raw',
                  'sma', 'macd', 'atr',
-                 'avl', 'obv', 'ksp'
+                 'avl', 'obv', 'kma'
                  )
 
-    def __init__(self, cell):
-        self.datetime = cell.datetime
-        self.cell = ModCell(cell)
+    def __init__(self, bar):
+        self.raw = ModRaw(bar)
         self.sma: dict[int, float] = {}
-        self.macd: ModMACD | None = None
-
+        self.kma: ModKMA | None = None
         self.avl: ModAVL | None = None
         self.atr: ModATR | None = None
         self.obv: ModOBV | None = None
-        self.ksp: ModKSP | None = None
+        self.macd: ModMACD | None = None
 
 
-class ModCell:
-    __slots__ = ('volume', 'money', 'price', 'open', 'high', 'low', 'close')
+class ModRaw:
+    __slots__ = ('datetime', 'volume', 'money', 'price', 'open', 'high', 'low', 'close')
 
-    def __init__(self, cell):
-        self.volume = round(float(cell.volume), 3)  # 交易量
-        self.money = round(float(cell._base.money), 3)  # 交易金额
-        self.price = round(float(cell.price), 3)  # 最新价
-        self.close = round(float(cell.close), 3)  # 收盘价
-        self.open = round(float(cell.open), 3)  # 开盘价
-        self.high = round(float(cell.high), 3)  # 最高价
-        self.low = round(float(cell.low), 3)  # 最低价
+    def __init__(self, bar):
+        self.datetime = bar.datetime
+        self.volume = round(float(bar.volume), 3)  # 交易量
+        self.money = round(float(bar._base.money), 3)  # 交易金额
+        self.price = round(float(bar.price), 3)  # 最新价
+        self.close = round(float(bar.close), 3)  # 收盘价
+        self.open = round(float(bar.open), 3)  # 开盘价
+        self.high = round(float(bar.high), 3)  # 最高价
+        self.low = round(float(bar.low), 3)  # 最低价
 
-    def agg(self, cell):
-        self.volume = round(self.volume + float(cell.volume), 3)
-        self.money = round(self.money + float(cell._base.money), 3)
-        self.close = round(float(cell.close), 3)
-        self.high = round(max(self.high, float(cell.high)), 3)
-        self.low = round(min(self.low, float(cell.low), 3))
+    def agg(self, bar):
+        self.datetime = bar.datetime
+        self.volume = round(self.volume + float(bar.volume), 3)
+        self.money = round(self.money + float(bar._base.money), 3)
+        self.close = round(float(bar.close), 3)
+        self.high = round(max(self.high, float(bar.high)), 3)
+        self.low = round(min(self.low, float(bar.low), 3))
 
 
-class ModKSP:
+class ModKMA:
     __slots__ = ('est_price', 'post_cov', 'base_atr')
 
     def __init__(self, est_price=0.0, post_cov=0.0, base_atr=0.0):
@@ -101,32 +101,7 @@ class ModKSP:
         self.base_atr = base_atr  # 常态基准ATR
 
 
-class ModMACD(NamedTuple):
-    fast: float = 0.0
-    slow: float = 0.0
-    dif: float = 0.0
-    dea: float = 0.0
-    val: float = 0.0
-
-
-class ModATR(NamedTuple):
-    tr_sum: float = 0.0  # 平滑后的 TR 和
-    val: float = 0.0  # 平均真实波幅
-
-
-class ModAVL(NamedTuple):
-    sum_money: float = 0.0  # 当日成交额总和
-    sum_volume: float = 0.0  # 当日成交量总和
-    win_vwap: float = 0.0  # 目标成交量：成交量加权平均价
-    acc_vwap: float = 0.0  # 当日：成交量加权平均价
-
-
-class ModOBV(NamedTuple):
-    val: float = 0.0  # OBV 累积值
-    ma: float = 0.0  # OBV 的均线
-
-
-class Action:
+class ModAct:
     __slots__ = ('code', 'mode', 'value', 'remark', 'limit_price', 'is_clr_first', 'is_mkt_order', 'next_status')
 
     def __init__(self, code: str, mode=Mode.HOLD, value=0.0):
@@ -165,6 +140,31 @@ class Action:
         return self
 
 
+class ModMACD(NamedTuple):
+    fast: float = 0.0
+    slow: float = 0.0
+    dif: float = 0.0
+    dea: float = 0.0
+    val: float = 0.0
+
+
+class ModATR(NamedTuple):
+    tr_sum: float = 0.0  # 平滑后的 TR 和
+    val: float = 0.0  # 平均真实波幅
+
+
+class ModAVL(NamedTuple):
+    sum_money: float = 0.0  # 当日成交额总和
+    sum_volume: float = 0.0  # 当日成交量总和
+    win_vwap: float = 0.0  # 目标成交量：成交量加权平均价
+    acc_vwap: float = 0.0  # 当日：成交量加权平均价
+
+
+class ModOBV(NamedTuple):
+    val: float = 0.0  # OBV 累积值
+    ma: float = 0.0  # OBV 的均线
+
+
 # endregion
 # region ======  技术指标层  ======
 class IndMACD:
@@ -172,7 +172,7 @@ class IndMACD:
     def calc(cls, bars: list, fast_period=12, slow_period=26, sign_period=9):
         if not bars: return
         bar = bars[-1]
-        price = bar.cell.close
+        price = bar.raw.close
 
         if len(bars) == 1:
             bar.macd = ModMACD(fast=price, slow=price)
@@ -197,10 +197,10 @@ class IndSMA:
 
         for p in periods:
             if length > p:
-                cur_sma[p] = sum([bar.cell.close for bar in bars[-p:]]) / p
+                cur_sma[p] = sum([bar.raw.close for bar in bars[-p:]]) / p
             else:
                 if tmp_avg is None:
-                    tmp_avg = sum([bar.cell.close for bar in bars]) / length
+                    tmp_avg = sum([bar.raw.close for bar in bars]) / length
                 cur_sma[p] = tmp_avg
 
 
@@ -214,20 +214,20 @@ class IndAVL:
         win_volume = 0.0
         vol_window = ctx.avl_vol_thr
         for b in reversed(bars[-max_bars:]):
-            win_money += b.cell.money
-            win_volume += b.cell.volume
+            win_money += b.raw.money
+            win_volume += b.raw.volume
             if win_volume >= vol_window > 0:
                 break
-        win_vwap = round(win_money / win_volume, 3) if win_volume > 0 else bar.cell.close
+        win_vwap = round(win_money / win_volume, 3) if win_volume > 0 else bar.raw.close
 
         if len(bars) == 1:
-            sum_money = bar.cell.money
-            sum_volume = bar.cell.volume
+            sum_money = bar.raw.money
+            sum_volume = bar.raw.volume
         else:
             pre_avl = bars[-2].avl
-            sum_money = pre_avl.sum_money + bar.cell.money
-            sum_volume = pre_avl.sum_volume + bar.cell.volume
-        acc_vwap = round(sum_money / sum_volume, 3) if sum_volume > 0 else bar.cell.close
+            sum_money = pre_avl.sum_money + bar.raw.money
+            sum_volume = pre_avl.sum_volume + bar.raw.volume
+        acc_vwap = round(sum_money / sum_volume, 3) if sum_volume > 0 else bar.raw.close
         bar.avl = ModAVL(sum_money=sum_money, sum_volume=sum_volume, win_vwap=win_vwap, acc_vwap=acc_vwap)
 
 
@@ -236,17 +236,17 @@ class IndATR:
     def calc(cls, bars: list, period: int = 14) -> None:
         if not bars: return
         bar = bars[-1]
-        cell = bar.cell
+        raw = bar.raw
 
         if len(bars) == 1:
-            tr_sum = cell.high - cell.low
+            tr_sum = raw.high - raw.low
             val = round(tr_sum, 4)
             bar.atr = ModATR(tr_sum=tr_sum, val=val)
             return
 
         pre = bars[-2]
         pre_atr = pre.atr
-        tr = max(cell.high - cell.low, abs(cell.high - pre.cell.close), abs(cell.low - pre.cell.close))
+        tr = max(raw.high - raw.low, abs(raw.high - pre.raw.close), abs(raw.low - pre.raw.close))
 
         if len(bars) <= period + 1:
             tr_sum = pre_atr.tr_sum + tr
@@ -258,21 +258,35 @@ class IndATR:
 
 
 class IndOBV:
+    T1_ETF_RATIO = {
+        "09:45": 6.30, "10:00": 3.70, "10:15": 2.80, "10:30": 2.30,
+        "10:45": 2.02, "11:00": 1.84, "11:15": 1.72, "11:30": 1.63,
+        "13:15": 1.54, "13:30": 1.45, "13:45": 1.37, "14:00": 1.29,
+        "14:15": 1.22, "14:30": 1.15, "14:45": 1.09, "15:00": 1.00,
+    }
+
+    T0_ETF_RATIO = {
+        "09:45": 4.20, "10:00": 2.75, "10:15": 2.20, "10:30": 1.90,
+        "10:45": 1.72, "11:00": 1.60, "11:15": 1.52, "11:30": 1.46,
+        "13:15": 1.40, "13:30": 1.34, "13:45": 1.28, "14:00": 1.22,
+        "14:15": 1.17, "14:30": 1.12, "14:45": 1.07, "15:00": 1.00,
+    }
+
     @classmethod
     def calc(cls, bars: list, period: int = 20) -> None:
         if not bars: return
         bar = bars[-1]
-        cell = bar.cell
+        raw = bar.raw
         if len(bars) == 1:
             bar.obv = ModOBV()
             return
 
         pre = bars[-2]
         pre_obv = pre.obv
-        if cell.close > pre.cell.close:
-            val = pre_obv.val + cell.volume
-        elif cell.close < pre.cell.close:
-            val = pre_obv.val - cell.volume
+        if raw.close > pre.raw.close:
+            val = pre_obv.val + raw.volume
+        elif raw.close < pre.raw.close:
+            val = pre_obv.val - raw.volume
         else:
             val = pre_obv.val
 
@@ -283,22 +297,42 @@ class IndOBV:
             ma = alpha * val + (1 - alpha) * pre_obv.ma
         bar.obv = ModOBV(val=val, ma=ma)
 
+    @classmethod
+    def calc_today(cls, bars: list, ctx: RunCtx, period: int = 20) -> None:
+        vol_ma20 = ctx.vol_ma20
+        if len(bars) == 1:
+            return
 
-class IndKSP:
+        bar = bars[-1]
+        pre = bars[-2]
+        raw = bar.raw
+        pre_obv = pre.obv
+
+        multiplier=cls.T1_ETF_RATIO.get("")
+        est_vol=raw.volume*multiplier
+        if vol_ma20>0:
+            est_vol=min(est_vol,2.5*vol_ma20)
+
+        amplitude=raw.high-raw.low
+        if amplitude>0:
+           pass
+
+
+class IndKMA:
     @classmethod
     def calc(cls, bars: list, sens=0.05, atr_period=20):
         if not bars: return
 
         bar = bars[-1]
-        close = bar.cell.close
+        close = bar.raw.close
         atr = max(bar.atr.val, close * 0.0005)
         atr_sq = atr * atr
         if len(bars) == 1:
-            bar.ksp = ModKSP(est_price=close, post_cov=atr_sq, base_atr=atr)
+            bar.kma = ModKMA(est_price=close, post_cov=atr_sq, base_atr=atr)
             return
 
         # 常态基准ATR、波动率突变比
-        prev = bars[-2].ksp
+        prev = bars[-2].kma
         base_atr = prev.base_atr + (2.0 / (atr_period + 1.0)) * (atr - prev.base_atr)
         vol_ratio = min(max(atr / base_atr, 0.5), 3.0)
 
@@ -310,7 +344,7 @@ class IndKSP:
 
         est_price = prev.est_price + gran * (close - prev.est_price)
         post_cov = (1.0 - gran) * pred_cov
-        bar.ksp = ModKSP(est_price=est_price, post_cov=post_cov, base_atr=base_atr)
+        bar.kma = ModKMA(est_price=est_price, post_cov=post_cov, base_atr=base_atr)
 
 
 # endregion
@@ -321,8 +355,8 @@ class Stg:
         return False
 
     @staticmethod
-    def apply(mkt: Market) -> Action:
-        return Action("")
+    def apply(mkt: Market) -> ModAct:
+        return ModAct("")
 
 
 class StgBullTrend(Stg):
@@ -331,8 +365,8 @@ class StgBullTrend(Stg):
         return False
 
     @staticmethod
-    def apply(mkt: Market) -> Action:
-        return Action("")
+    def apply(mkt: Market) -> ModAct:
+        return ModAct("")
 
 
 class StgBullDecay(Stg):
@@ -341,8 +375,8 @@ class StgBullDecay(Stg):
         return False
 
     @staticmethod
-    def apply(mkt: Market) -> Action:
-        return Action("")
+    def apply(mkt: Market) -> ModAct:
+        return ModAct("")
 
 
 class StgBearTrend(Stg):
@@ -351,8 +385,8 @@ class StgBearTrend(Stg):
         return False
 
     @staticmethod
-    def apply(mkt: Market) -> Action:
-        return Action("")
+    def apply(mkt: Market) -> ModAct:
+        return ModAct("")
 
 
 class StgBearDecay(Stg):
@@ -361,8 +395,8 @@ class StgBearDecay(Stg):
         return False
 
     @staticmethod
-    def apply(mkt: Market) -> Action:
-        return Action("")
+    def apply(mkt: Market) -> ModAct:
+        return ModAct("")
 
 
 class StgRangeWave(Stg):
@@ -371,8 +405,8 @@ class StgRangeWave(Stg):
         return False
 
     @staticmethod
-    def apply(mkt: Market) -> Action:
-        return Action("")
+    def apply(mkt: Market) -> ModAct:
+        return ModAct("")
 
 
 # endregion
@@ -383,11 +417,12 @@ class Env:
 
 
 class RunCtx:
-    __slots__ = ('state', 'avl_vol_thr', 'klm_mid')
+    __slots__ = ('state', 'avl_vol_thr', 'vol_ma20')
 
     def __init__(self):
         self.state: State = State.INIT  # 当前趋势状态
         self.avl_vol_thr = None  # AVL成交量门槛
+        self.vol_ma20 = None  # AVL成交量门槛
 
 
 # endregion
@@ -413,7 +448,7 @@ class Market:
             self.dayBar = ModBar(bar)
             self.curPos = ModPos(pos)
         else:
-            self.dayBar.cell.agg(bar)
+            self.dayBar.raw.agg(bar)
             self.curPos.update(pos)
 
 
@@ -424,14 +459,14 @@ class Solver:
         for bar in mkt.dayBus:
             bars.append(bar)
             cls.calc_day(bars)
-        avg_vol_20 = sum(bar.cell.volume for bar in bars[-20:]) / min(len(bars), 20)
+        avg_vol_20 = sum(bar.raw.volume for bar in bars[-20:]) / min(len(bars), 20)
         mkt.runCtx.avl_vol_thr = avg_vol_20 / 240 * 30
 
     @classmethod
     def calc(cls, mkt: Market):
         cls.calc_min(mkt)
         bar = mkt.minBus[-1]
-        if bar.datetime.minute % 15 == 0:
+        if bar.raw.datetime.minute % 15 == 0:
             bars = [*mkt.dayBus, mkt.dayBar]
             cls.calc_day(bars)
 
@@ -460,9 +495,9 @@ class Runner:
     }
 
     @classmethod
-    def eval(cls, mkt: Market) -> Action:
+    def eval(cls, mkt: Market) -> ModAct:
         if mkt.status == State.DONE:
-            return Action(mkt.symbol)
+            return ModAct(mkt.symbol)
 
         # 熔断策略
         for breaker in cls.breakers:
@@ -472,7 +507,7 @@ class Runner:
                 return action
 
         # 定时检测状态
-        cur_time = mkt.minBus[-1].datetime
+        cur_time = mkt.minBus[-1].raw.datetime
         if mkt.status == State.INIT or cur_time.minute % 15 == 0:
             new_status = cls._pick_status(mkt)
             cls._swap_status(mkt, new_status)
@@ -480,7 +515,7 @@ class Runner:
         # 执行当前状态策略
         stg = cls.stg_dict.get(mkt.status)
         if stg is None:
-            return Action(mkt.symbol)
+            return ModAct(mkt.symbol)
         return stg.apply(mkt)
 
     @staticmethod
@@ -504,7 +539,7 @@ class Runner:
 
 class Trader:
     @classmethod
-    def exec(cls, act: Action):
+    def exec(cls, act: ModAct):
         if not act or act.mode == Mode.HOLD:
             return
         if act.remark:
@@ -515,7 +550,7 @@ class Trader:
             cls._exec_test(act)
 
     @classmethod
-    def _exec_test(cls, action: Action):
+    def _exec_test(cls, action: ModAct):
         if not action.value:
             return
         if action.is_mkt_order and action.mode == Mode.QTY:
@@ -526,7 +561,7 @@ class Trader:
             pass
 
     @classmethod
-    def _exec_live(cls, action: Action):
+    def _exec_live(cls, action: ModAct):
         if action.is_clr_first:
             for item in get_open_orders(action.code) or []:
                 cancel_order(item)
