@@ -25,35 +25,6 @@ class State(Enum):
 
 # endregion
 # region ======  数据模型层  ======
-class ModPos:
-    __slots__ = ('symbol', 'total_amount', 'avail_amount', 'curr_price', 'cost_price')
-
-    def __init__(self, pos):
-        self.symbol = pos.sid  # 股票代码
-        self.total_amount = pos.amount  # 总持仓数量
-        self.avail_amount = pos.enable_amount  # 可用持仓数量
-        self.curr_price = pos.last_sale_price  # 最新价格
-        self.cost_price = pos.cost_basis  # 成本价格
-
-    def update(self, pos):
-        self.total_amount = pos.amount
-        self.avail_amount = pos.enable_amount
-        self.curr_price = pos.last_sale_price
-        self.cost_price = pos.cost_basis
-
-    @property
-    def total_value(self):
-        return round(self.total_amount * self.curr_price, 3)  # 总市值
-
-    @property
-    def avail_value(self):
-        return round(self.avail_amount * self.curr_price, 3)  # 可用市值
-
-    @property
-    def principal(self):
-        return round(self.total_amount * self.cost_price, 3)  # 本金
-
-
 class ModBar:
     __slots__ = ('datetime', 'raw',
                  'sma', 'macd', 'atr',
@@ -92,13 +63,33 @@ class ModRaw:
         self.low = round(min(self.low, float(bar.low), 3))
 
 
-class ModKMA:
-    __slots__ = ('est_price', 'post_cov', 'base_atr')
+class ModPos:
+    __slots__ = ('symbol', 'total_amount', 'avail_amount', 'curr_price', 'cost_price')
 
-    def __init__(self, est_price=0.0, post_cov=0.0, base_atr=0.0):
-        self.est_price = est_price  # 卡尔曼平滑价格
-        self.post_cov = post_cov  # 后验估计价格方差
-        self.base_atr = base_atr  # 常态基准ATR
+    def __init__(self, pos):
+        self.symbol = pos.sid  # 股票代码
+        self.total_amount = pos.amount  # 总持仓数量
+        self.avail_amount = pos.enable_amount  # 可用持仓数量
+        self.curr_price = pos.last_sale_price  # 最新价格
+        self.cost_price = pos.cost_basis  # 成本价格
+
+    def update(self, pos):
+        self.total_amount = pos.amount
+        self.avail_amount = pos.enable_amount
+        self.curr_price = pos.last_sale_price
+        self.cost_price = pos.cost_basis
+
+    @property
+    def total_value(self):
+        return round(self.total_amount * self.curr_price, 3)  # 总市值
+
+    @property
+    def avail_value(self):
+        return round(self.avail_amount * self.curr_price, 3)  # 可用市值
+
+    @property
+    def principal(self):
+        return round(self.total_amount * self.cost_price, 3)  # 本金
 
 
 class ModAct:
@@ -140,12 +131,13 @@ class ModAct:
         return self
 
 
-class ModMACD(NamedTuple):
-    fast: float = 0.0
-    slow: float = 0.0
-    dif: float = 0.0
-    dea: float = 0.0
-    val: float = 0.0
+class ModKMA:
+    __slots__ = ('est_price', 'post_cov', 'base_atr')
+
+    def __init__(self, est_price=0.0, post_cov=0.0, base_atr=0.0):
+        self.est_price = est_price  # 卡尔曼平滑价格
+        self.post_cov = post_cov  # 后验估计价格方差
+        self.base_atr = base_atr  # 常态基准ATR
 
 
 class ModATR(NamedTuple):
@@ -162,31 +154,19 @@ class ModAVL(NamedTuple):
 
 class ModOBV(NamedTuple):
     val: float = 0.0  # OBV 累积值
-    ma: float = 0.0  # OBV 的均线
+    ema: float = 0.0  # OBV 的均线
+
+
+class ModMACD(NamedTuple):
+    fast: float = 0.0
+    slow: float = 0.0
+    dif: float = 0.0
+    dea: float = 0.0
+    val: float = 0.0
 
 
 # endregion
 # region ======  技术指标层  ======
-class IndMACD:
-    @classmethod
-    def calc(cls, bars: list, fast_period=12, slow_period=26, sign_period=9):
-        if not bars: return
-        bar = bars[-1]
-        price = bar.raw.close
-
-        if len(bars) == 1:
-            bar.macd = ModMACD(fast=price, slow=price)
-            return
-
-        pre_macd = bars[-2].macd
-        fast = pre_macd.fast + (2.0 / (fast_period + 1) * (price - pre_macd.fast))
-        slow = pre_macd.slow + (2.0 / (slow_period + 1) * (price - pre_macd.slow))
-        dif = fast - slow
-        dea = pre_macd.dea + (2.0 / (sign_period + 1) * (dif - pre_macd.dea))
-        val = round((dif - dea) * 2.0, 4)
-        bar.macd = ModMACD(fast=fast, slow=slow, dif=dif, dea=dea, val=val)
-
-
 class IndSMA:
     @classmethod
     def calc(cls, bars: list, periods: list):
@@ -202,6 +182,35 @@ class IndSMA:
                 if tmp_avg is None:
                     tmp_avg = sum([bar.raw.close for bar in bars]) / length
                 cur_sma[p] = tmp_avg
+
+
+class IndKMA:
+    @classmethod
+    def calc(cls, bars: list, sens=0.05, atr_period=20):
+        if not bars: return
+
+        bar = bars[-1]
+        close = bar.raw.close
+        atr = max(bar.atr.val, close * 0.0005)
+        atr_sq = atr * atr
+        if len(bars) == 1:
+            bar.kma = ModKMA(est_price=close, post_cov=atr_sq, base_atr=atr)
+            return
+
+        # 常态基准ATR、波动率突变比
+        prev = bars[-2].kma
+        base_atr = prev.base_atr + (2.0 / (atr_period + 1.0)) * (atr - prev.base_atr)
+        vol_ratio = min(max(atr / base_atr, 0.5), 3.0)
+
+        # 过程噪声方程、测量噪声方差、先验预测方差、卡尔曼残差
+        proc_cov = (base_atr * base_atr) * sens
+        meas_cov = atr_sq * (vol_ratio * vol_ratio)
+        pred_cov = prev.post_cov + proc_cov
+        gran = pred_cov / (pred_cov + meas_cov)
+
+        est_price = prev.est_price + gran * (close - prev.est_price)
+        post_cov = (1.0 - gran) * pred_cov
+        bar.kma = ModKMA(est_price=est_price, post_cov=post_cov, base_atr=base_atr)
 
 
 class IndAVL:
@@ -258,14 +267,14 @@ class IndATR:
 
 
 class IndOBV:
-    T1_ETF_RATIO = {
+    T1_MULT = {
         "09:45": 6.30, "10:00": 3.70, "10:15": 2.80, "10:30": 2.30,
         "10:45": 2.02, "11:00": 1.84, "11:15": 1.72, "11:30": 1.63,
         "13:15": 1.54, "13:30": 1.45, "13:45": 1.37, "14:00": 1.29,
         "14:15": 1.22, "14:30": 1.15, "14:45": 1.09, "15:00": 1.00,
     }
 
-    T0_ETF_RATIO = {
+    T0_MULT = {
         "09:45": 4.20, "10:00": 2.75, "10:15": 2.20, "10:30": 1.90,
         "10:45": 1.72, "11:00": 1.60, "11:15": 1.52, "11:30": 1.46,
         "13:15": 1.40, "13:30": 1.34, "13:45": 1.28, "14:00": 1.22,
@@ -273,78 +282,64 @@ class IndOBV:
     }
 
     @classmethod
-    def calc(cls, bars: list, period: int = 20) -> None:
+    def calc(cls, bars: list, period=20):
         if not bars: return
         bar = bars[-1]
         raw = bar.raw
         if len(bars) == 1:
-            bar.obv = ModOBV()
+            val = cls._next_vol(raw.open, raw.close, raw.volume)
+            bar.obv = ModOBV(val=val, ema=val)
             return
-
-        pre = bars[-2]
-        pre_obv = pre.obv
-        if raw.close > pre.raw.close:
-            val = pre_obv.val + raw.volume
-        elif raw.close < pre.raw.close:
-            val = pre_obv.val - raw.volume
-        else:
-            val = pre_obv.val
-
-        if len(bars) == 2:
-            ma = val
-        else:
-            alpha = 2.0 / (period + 1)
-            ma = alpha * val + (1 - alpha) * pre_obv.ma
-        bar.obv = ModOBV(val=val, ma=ma)
+        cls._calc_obv(bars, period, mult=1.0)
 
     @classmethod
-    def calc_today(cls, bars: list, ctx: RunCtx, period: int = 20) -> None:
-        vol_ma20 = ctx.vol_ma20
-        if len(bars) == 1:
-            return
+    def calc_today(cls, bars: list, period=20):
+        if len(bars) < 2: return
+        key = bars[-1].datetime.strftime("%H:%M")
+        mult = cls.T1_MULT.get(key, 1.0)
+        cls._calc_obv(bars, period, mult=mult)
 
-        bar = bars[-1]
-        pre = bars[-2]
+    @classmethod
+    def _calc_obv(cls, bars: list, period: int, mult=1.0):
+        bar, pre = bars[-1], bars[-2]
         raw = bar.raw
-        pre_obv = pre.obv
+        vol = cls._next_vol(pre.raw.close, raw.close, raw.volume)
+        val = mult * vol + pre.obv.val
+        ema = cls._next_ema(pre.obv.ema, val, period)
+        bar.obv = ModOBV(val=val, ema=ema)
 
-        multiplier=cls.T1_ETF_RATIO.get("")
-        est_vol=raw.volume*multiplier
-        if vol_ma20>0:
-            est_vol=min(est_vol,2.5*vol_ma20)
+    @staticmethod
+    def _next_vol(pre_close: float, close: float, volume: float):
+        if close > pre_close:
+            return volume
+        if close < pre_close:
+            return - volume
+        return 0
 
-        amplitude=raw.high-raw.low
-        if amplitude>0:
-           pass
+    @staticmethod
+    def _next_ema(pre_val: float, val: float, period: int):
+        alpha = 2.0 / (period + 1)
+        return alpha * val + (1 - alpha) * pre_val
 
 
-class IndKMA:
+class IndMACD:
     @classmethod
-    def calc(cls, bars: list, sens=0.05, atr_period=20):
+    def calc(cls, bars: list, fast_period=12, slow_period=26, sign_period=9):
         if not bars: return
-
         bar = bars[-1]
-        close = bar.raw.close
-        atr = max(bar.atr.val, close * 0.0005)
-        atr_sq = atr * atr
+        price = bar.raw.close
+
         if len(bars) == 1:
-            bar.kma = ModKMA(est_price=close, post_cov=atr_sq, base_atr=atr)
+            bar.macd = ModMACD(fast=price, slow=price)
             return
 
-        # 常态基准ATR、波动率突变比
-        prev = bars[-2].kma
-        base_atr = prev.base_atr + (2.0 / (atr_period + 1.0)) * (atr - prev.base_atr)
-        vol_ratio = min(max(atr / base_atr, 0.5), 3.0)
-
-        # 过程噪声方程、测量噪声方差、先验预测方差、卡尔曼残差
-        proc_cov = (base_atr * base_atr) * sens
-        meas_cov = atr_sq * (vol_ratio * vol_ratio)
-        pred_cov = prev.post_cov + proc_cov
-        gran = pred_cov / (pred_cov + meas_cov)
-
-        est_price = prev.est_price + gran * (close - prev.est_price)
-        post_cov = (1.0 - gran) * pred_cov
-        bar.kma = ModKMA(est_price=est_price, post_cov=post_cov, base_atr=base_atr)
+        pre_macd = bars[-2].macd
+        fast = pre_macd.fast + (2.0 / (fast_period + 1) * (price - pre_macd.fast))
+        slow = pre_macd.slow + (2.0 / (slow_period + 1) * (price - pre_macd.slow))
+        dif = fast - slow
+        dea = pre_macd.dea + (2.0 / (sign_period + 1) * (dif - pre_macd.dea))
+        val = round((dif - dea) * 2.0, 4)
+        bar.macd = ModMACD(fast=fast, slow=slow, dif=dif, dea=dea, val=val)
 
 
 # endregion
