@@ -93,7 +93,7 @@ class ModPos:
 
 
 class ModAct:
-    __slots__ = ('code', 'mode', 'value', 'remark', 'limit_price', 'is_clr_first', 'is_mkt_order', 'next_status')
+    __slots__ = ('code', 'mode', 'value', 'remark', 'limit_price', 'is_clr_first', 'is_mkt_order', 'next_state')
 
     def __init__(self, code: str, mode=Mode.HOLD, value=0.0):
         self.code = code  # 股票代码
@@ -103,7 +103,7 @@ class ModAct:
         self.limit_price: float | None = None  # 保护限价
         self.is_clr_first: bool = False  # 是否先撤销挂单
         self.is_mkt_order: bool = False  # 是否市价单
-        self.next_status: State | None = None  # 下一个状态
+        self.next_state: State | None = None  # 下一个状态
 
     def log(self, remark: str):
         """描述说明"""
@@ -125,9 +125,9 @@ class ModAct:
         self.is_mkt_order = True
         return self
 
-    def next(self, status: State):
+    def next(self, state: State):
         """下一状态"""
-        self.next_status = status
+        self.next_state = state
         return self
 
 
@@ -268,58 +268,66 @@ class IndATR:
 
 class IndOBV:
     T1_MULT = {
-        "09:45": 6.30, "10:00": 3.70, "10:15": 2.80, "10:30": 2.30,
-        "10:45": 2.02, "11:00": 1.84, "11:15": 1.72, "11:30": 1.63,
-        "13:15": 1.54, "13:30": 1.45, "13:45": 1.37, "14:00": 1.29,
-        "14:15": 1.22, "14:30": 1.15, "14:45": 1.09, "15:00": 1.00,
+        945: 6.30, 1000: 3.70, 1015: 2.80, 1030: 2.30,
+        1045: 2.02, 1100: 1.84, 1115: 1.72, 1130: 1.63,
+        1315: 1.54, 1330: 1.45, 1345: 1.37, 1400: 1.29,
+        1415: 1.22, 1430: 1.15, 1445: 1.09, 1500: 1.00,
     }
 
     T0_MULT = {
-        "09:45": 4.20, "10:00": 2.75, "10:15": 2.20, "10:30": 1.90,
-        "10:45": 1.72, "11:00": 1.60, "11:15": 1.52, "11:30": 1.46,
-        "13:15": 1.40, "13:30": 1.34, "13:45": 1.28, "14:00": 1.22,
-        "14:15": 1.17, "14:30": 1.12, "14:45": 1.07, "15:00": 1.00,
+        945: 4.20, 1000: 2.75, 1015: 2.20, 1030: 1.90,
+        1045: 1.72, 1100: 1.60, 1115: 1.52, 1130: 1.46,
+        1315: 1.40, 1330: 1.34, 1345: 1.28, 1400: 1.22,
+        1415: 1.17, 1430: 1.12, 1445: 1.07, 1500: 1.00,
     }
 
     @classmethod
-    def calc(cls, bars: list, period=20):
-        if not bars: return
+    def calc(cls, bars: list, period: int = 20):
+        if not bars:
+            return
+        vol = bars[-1].raw.volume
+        cls._update(bars, vol, period)
+
+    @classmethod
+    def calc_today(cls, bars: list, ctx: RunCtx, period: int = 20):
+        if len(bars) < 2:
+            return
+        bar = bars[-1]
+        key = bar.datetime.hour * 100 + bar.datetime.minute
+        mult_table = cls.T0_MULT if ctx.settle == 'T+0' else cls.T1_MULT
+        multiplier = mult_table.get(key, 1.0)
+
+        est_vol = multiplier * bar.raw.volume
+        if multiplier > 2.0 and ctx.vol_ma20 > 0:
+            est_vol = min(est_vol, 2.5 * ctx.vol_ma20)
+        cls._update(bars, est_vol, period)
+
+    @classmethod
+    def _update(cls, bars: list, volume: float, period: int):
         bar = bars[-1]
         raw = bar.raw
         if len(bars) == 1:
-            val = cls._next_vol(raw.open, raw.close, raw.volume)
+            val = cls._clv(raw.open, raw) * volume
             bar.obv = ModOBV(val=val, ema=val)
             return
-        cls._calc_obv(bars, period, mult=1.0)
 
-    @classmethod
-    def calc_today(cls, bars: list, period=20):
-        if len(bars) < 2: return
-        key = bars[-1].datetime.strftime("%H:%M")
-        mult = cls.T1_MULT.get(key, 1.0)
-        cls._calc_obv(bars, period, mult=mult)
-
-    @classmethod
-    def _calc_obv(cls, bars: list, period: int, mult=1.0):
-        bar, pre = bars[-1], bars[-2]
-        raw = bar.raw
-        vol = cls._next_vol(pre.raw.close, raw.close, raw.volume)
-        val = mult * vol + pre.obv.val
-        ema = cls._next_ema(pre.obv.ema, val, period)
+        pre = bars[-2]
+        val = pre.obv.val + cls._clv(pre.raw.ema, raw) * volume
+        ema = pre.obv.ema + (2.0 / (period + 1)) * (val - pre.obv.ema)
         bar.obv = ModOBV(val=val, ema=ema)
 
     @staticmethod
-    def _next_vol(pre_close: float, close: float, volume: float):
-        if close > pre_close:
-            return volume
-        if close < pre_close:
-            return - volume
-        return 0
-
-    @staticmethod
-    def _next_ema(pre_val: float, val: float, period: int):
-        alpha = 2.0 / (period + 1)
-        return alpha * val + (1 - alpha) * pre_val
+    def _clv(pre_close: float, raw: ModRaw):
+        true_high = max(raw.high, pre_close)
+        true_low = min(raw.low, pre_close)
+        true_amp = true_high - true_low
+        if true_amp <= 0:
+            return 0.0
+        clv = (2.0 * raw.close - true_high - true_low) / true_amp
+        amp_pct = true_amp / pre_close
+        if amp_pct < 0.002:
+            clv *= amp_pct / 0.002
+        return clv
 
 
 class IndMACD:
@@ -347,10 +355,12 @@ class IndMACD:
 class Stg:
     @staticmethod
     def match(mkt: Market) -> bool:
+        """匹配策略"""
         return False
 
     @staticmethod
     def apply(mkt: Market) -> ModAct:
+        """应用策略"""
         return ModAct("")
 
 
@@ -412,12 +422,13 @@ class Env:
 
 
 class RunCtx:
-    __slots__ = ('state', 'avl_vol_thr', 'vol_ma20')
+    __slots__ = ('state', 'avl_vol_thr', 'vol_ma20', 'settle')
 
     def __init__(self):
         self.state: State = State.INIT  # 当前趋势状态
         self.avl_vol_thr = None  # AVL成交量门槛
-        self.vol_ma20 = None  # AVL成交量门槛
+        self.vol_ma20 = None  # 最近20日交易量日均值
+        self.settle = 'T+1'  # 交收制度：T+1，T+0
 
 
 # endregion
@@ -454,11 +465,14 @@ class Solver:
         for bar in mkt.dayBus:
             bars.append(bar)
             cls.calc_day(bars)
-        avg_vol_20 = sum(bar.raw.volume for bar in bars[-20:]) / min(len(bars), 20)
-        mkt.runCtx.avl_vol_thr = avg_vol_20 / 240 * 30
+        # 上下文
+        ctx = mkt.runCtx
+        ctx.vol_ma20 = sum(bar.raw.volume for bar in bars[-20:]) / min(len(bars), 20)
+        ctx.avl_vol_thr = ctx.vol_ma20 / 240 * 30
 
     @classmethod
     def calc(cls, mkt: Market):
+        """计算指标"""
         cls.calc_min(mkt)
         bar = mkt.minBus[-1]
         if bar.raw.datetime.minute % 15 == 0:
@@ -467,16 +481,19 @@ class Solver:
 
     @staticmethod
     def calc_day(bars: list):
-        IndMACD.calc(bars, 12, 26, 9)
         IndATR.calc(bars, 14)
+        IndKMA.calc(bars)
+        IndSMA.calc(bars, [10, 20, 30, 60])
         IndOBV.calc(bars, 20)
+        IndMACD.calc(bars, 12, 26, 9)
 
     @staticmethod
     def calc_min(mkt: Market):
         bars = mkt.minBus
-        IndMACD.calc(bars, 12, 26, 9)
-        IndAVL.calc(bars, mkt.runCtx)
         IndATR.calc(bars, 14)
+        IndAVL.calc(bars, mkt.runCtx)
+        IndKMA.calc(bars)
+        IndMACD.calc(bars, 12, 26, 9)
 
 
 class Runner:
@@ -490,37 +507,40 @@ class Runner:
     }
 
     @classmethod
+    def sync(cls, mkt: Market) -> None:
+        """判断当前行情状态，并更新"""
+        cur_state = mkt.runCtx.state
+        if cur_state == State.DONE:
+            return
+        cur_time = mkt.minBus[-1].raw.datetime
+        if cur_state != State.INIT and cur_time.minute % 15 != 0:
+            return
+        new_state = cls._eval_state(mkt)
+        if cur_time.minute % 30 == 0 or new_state == State.BEAR_TREND:
+            cls._sync_state(mkt, new_state)
+
+    @classmethod
     def eval(cls, mkt: Market) -> ModAct:
-        if mkt.status == State.DONE:
+        """运行策略，返回交易动作"""
+        cur_state = mkt.runCtx.state
+        if cur_state == State.DONE:
             return ModAct(mkt.symbol)
 
         # 熔断策略
         for breaker in cls.breakers:
             if breaker.match(mkt):
                 action = breaker.apply(mkt)
-                cls._swap_status(mkt, action.next_status)
+                cls._sync_state(mkt, action.next_state)
                 return action
 
-        # 定时检测状态
-        cur_time = mkt.minBus[-1].raw.datetime
-        if mkt.status == State.INIT or cur_time.minute % 15 == 0:
-            new_status = cls._pick_status(mkt)
-            cls._swap_status(mkt, new_status)
-
-        # 执行当前状态策略
-        stg = cls.stg_dict.get(mkt.status)
+        # 状态策略
+        stg = cls.stg_dict.get(cur_state)
         if stg is None:
             return ModAct(mkt.symbol)
         return stg.apply(mkt)
 
-    @staticmethod
-    def _swap_status(mkt: Market, new_status: State | None):
-        if new_status is not None and mkt.status != new_status:
-            log.info(f"[{mkt.symbol:<9}] | status: {mkt.status} -> {new_status}")
-            mkt.status = new_status
-
     @classmethod
-    def _pick_status(cls, mkt: Market):
+    def _eval_state(cls, mkt: Market):
         if StgBullTrend.match(mkt):
             return State.BULL_TREND
         if StgBullDecay.match(mkt):
@@ -531,18 +551,27 @@ class Runner:
             return State.BEAR_DECAY
         return State.RANGE_WAVE
 
+    @staticmethod
+    def _sync_state(mkt: Market, new_state: State | None):
+        cur_state = mkt.runCtx.state
+        if new_state is None or cur_state == new_state:
+            return
+        mkt.runCtx.state = new_state
+        log.info(f"[{mkt.symbol:<9}] | status: {cur_state} -> {new_state}")
+
 
 class Trader:
     @classmethod
     def exec(cls, act: ModAct):
+        """执行交易动作"""
         if not act or act.mode == Mode.HOLD:
             return
-        if act.remark:
-            log.info(f"[{act.code:<9}] | mode={act.mode.name:<6} | value={act.value:>8} | {act.remark}")
         if Env.is_live_env:
             cls._exec_live(act)
         else:
             cls._exec_test(act)
+        if act.remark:
+            log.info(f"[{act.code:<9}] | mode={act.mode.name:<6} | value={act.value:>8} | {act.remark}")
 
     @classmethod
     def _exec_test(cls, action: ModAct):
@@ -588,7 +617,8 @@ def before_trading_start(context, data):
     day_history = get_history(250, frequency='1d', security_list=all_codes, fq='dypre')
     for code in all_codes:
         day_df = day_history.query(f'code in ["{code}"]')
-        market = Market(code).init(day_df)
+        market = Market(code)
+        market.init(day_df)
         Solver.init(market)
         Env.markets[code] = market
 
@@ -605,8 +635,8 @@ def handle_data(context, data):
             continue
         market.push(pos, bar)
         Solver.calc(market)
-        action = Runner.eval(market)
-        Trader.exec(action)
+        Runner.sync(market)
+        Trader.exec(Runner.eval(market))
 
 
 def after_trading_end(context, data):
