@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import NamedTuple
+from typing import NamedTuple, TYPE_CHECKING, Any
 
 import pandas as pd
 
-
 # region ======  公共基础层  ======
+if TYPE_CHECKING:
+    log: Any
+    set_universe = get_history = lambda *a, **kw: Any
+    cancel_order = get_open_orders = lambda *a, **kw: Any
+    order_market = order_value = order = lambda *a, **kw: Any
+
+
 class Mode(Enum):
     QTY = 'ByQTY'  # 按数量交易
     AMT = 'ByAMT'  # 按金额交易
@@ -21,6 +27,25 @@ class State(Enum):
     BEAR_TREND = "Bear_Trend"  # 空头趋势
     BEAR_DECAY = "Bear_Decay"  # 空头衰竭
     RANGE_WAVE = "Range_Wave"  # 区间震荡
+
+
+class OptLog:
+    _parts = []
+
+    @classmethod
+    def add(cls, text: str):
+        cls._parts.append(str(text))
+        return cls
+
+    @classmethod
+    def send(cls):
+        if not cls._parts: return
+        msg = " | ".join(cls._parts)
+        if Env.in_ptrade:
+            log.info(msg)
+        else:
+            print(msg)
+        cls._parts.clear()
 
 
 # endregion
@@ -60,7 +85,7 @@ class ModRaw:
         self.money = round(self.money + float(bar._base.money), 3)
         self.close = round(float(bar.close), 3)
         self.high = round(max(self.high, float(bar.high)), 3)
-        self.low = round(min(self.low, float(bar.low), 3))
+        self.low = round(min(self.low, float(bar.low)), 3)
 
 
 class ModPos:
@@ -312,7 +337,7 @@ class IndOBV:
             return
 
         pre = bars[-2]
-        val = pre.obv.val + cls._clv(pre.raw.ema, raw) * volume
+        val = pre.obv.val + cls._clv(pre.raw.close, raw) * volume
         ema = pre.obv.ema + (2.0 / (period + 1)) * (val - pre.obv.ema)
         bar.obv = ModOBV(val=val, ema=ema)
 
@@ -418,7 +443,7 @@ class StgRangeWave(Stg):
 # region ======  环境和配置  ======
 class Env:
     markets: dict[str, Market] = {}  # 股票行情
-    is_live_env = False  # 是否实盘环境
+    in_ptrade: bool = False  # 是否ptrade环境
 
 
 class RunCtx:
@@ -557,7 +582,9 @@ class Runner:
         if new_state is None or cur_state == new_state:
             return
         mkt.runCtx.state = new_state
-        log.info(f"[{mkt.symbol:<9}] | status: {cur_state} -> {new_state}")
+        OptLog.add(f"[{mkt.symbol:<9}]")
+        OptLog.add(f"status: {cur_state} -> {new_state}")
+        OptLog.send()
 
 
 class Trader:
@@ -566,12 +593,16 @@ class Trader:
         """执行交易动作"""
         if not act or act.mode == Mode.HOLD:
             return
-        if Env.is_live_env:
+        if Env.in_ptrade:
             cls._exec_live(act)
         else:
             cls._exec_test(act)
         if act.remark:
-            log.info(f"[{act.code:<9}] | mode={act.mode.name:<6} | value={act.value:>8} | {act.remark}")
+            OptLog.add(f"[{act.code:<9}]")
+            OptLog.add(f"mode={act.mode.name:<6}")
+            OptLog.add(f"value={act.value:>8.1f}")
+            OptLog.add(act.remark)
+            OptLog.send()
 
     @classmethod
     def _exec_test(cls, action: ModAct):
@@ -611,9 +642,10 @@ def initialize(context):
 
 def before_trading_start(context, data):
     """每天交易开始之前执行一次"""
+    Env.in_ptrade = callable(globals().get("set_universe"))
     positions = context.portfolio.positions
     all_codes = list(positions.keys())
-    set_universe(pos_codes)
+    set_universe(all_codes)
     day_history = get_history(250, frequency='1d', security_list=all_codes, fq='dypre')
     for code in all_codes:
         day_df = day_history.query(f'code in ["{code}"]')
