@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import json
+import os
 from enum import Enum
 from typing import NamedTuple, TYPE_CHECKING, Any
 
 import pandas as pd
 
-# region ======  公共基础层  ======
+# region ======    基础组件    ======
 if TYPE_CHECKING:
     log: Any
     set_universe = get_history = lambda *a, **kw: Any
     cancel_order = get_open_orders = lambda *a, **kw: Any
     order_market = order_value = order = lambda *a, **kw: Any
+    run_interval = lambda *a, **kw: Any
 
 
 class Mode(Enum):
@@ -20,13 +23,13 @@ class Mode(Enum):
 
 
 class State(Enum):
-    INIT = "Init"  # 初始状态
-    DONE = "Done"  # 结束状态
-    BULL_TREND = "Bull_Trend"  # 多头趋势
-    BULL_DECAY = "Bull_Decay"  # 多头衰竭
-    BEAR_TREND = "Bear_Trend"  # 空头趋势
-    BEAR_DECAY = "Bear_Decay"  # 空头衰竭
-    RANGE_WAVE = "Range_Wave"  # 区间震荡
+    IDLE_INIT = "Idle_Init"  # 初始状态
+    IDLE_DONE = "Idle_Done"  # 结束状态
+    BULL_MAIN = "Bull_Main"  # 多头趋势
+    BULL_FADE = "Bull_Fade"  # 多头衰竭
+    BEAR_MAIN = "Bear_Main"  # 空头趋势
+    BEAR_FADE = "Bear_Fade"  # 空头衰竭
+    BAND_WAVE = "Band_Wave"  # 区间震荡
 
 
 class OptLog:
@@ -48,8 +51,44 @@ class OptLog:
         cls._parts.clear()
 
 
+class JsonStore:
+    FILE = "grid_data.json"
+    _path: str | None = None
+    _data: dict = {}
+
+    @classmethod
+    def init(cls, root_dir: str):
+        cls._path = os.path.join(root_dir, cls.FILE)
+        cls._data = {}
+        cls._read()
+
+    @classmethod
+    def get(cls, symbol: str, field: str, default=None):
+        return cls._data.get(symbol, {}).get(field, default)
+
+    @classmethod
+    def set(cls, symbol: str, field: str, value):
+        cls._data.setdefault(symbol, {})[field] = value
+        cls._write()
+
+    @classmethod
+    def _read(cls):
+        try:
+            with open(cls._path, "r", encoding="utf-8") as f:
+                cls._data = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            cls._data = {}
+
+    @classmethod
+    def _write(cls):
+        tmp = cls._path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cls._data, f, ensure_ascii=False, indent=4)
+        os.replace(tmp, cls._path)
+
+
 # endregion
-# region ======  数据模型层  ======
+# region ======    数据模型    ======
 class ModBar:
     __slots__ = ('datetime', 'raw',
                  'sma', 'macd', 'atr',
@@ -86,6 +125,21 @@ class ModRaw:
         self.close = round(float(bar.close), 3)
         self.high = round(max(self.high, float(bar.high)), 3)
         self.low = round(min(self.low, float(bar.low)), 3)
+
+
+class ModNet:
+    __slots__ = ("base", "high", "low", "cur")
+
+    def __init__(self, base: float):
+        self.base = base  # 基准价
+        self.high = base  # 最高价
+        self.low = base  # 最低价
+        self.cur = base  # 当前价
+
+    def update(self, price: float):
+        self.cur = price
+        self.high = max(self.high, price)
+        self.low = min(self.low, price)
 
 
 class ModPos:
@@ -191,7 +245,7 @@ class ModMACD(NamedTuple):
 
 
 # endregion
-# region ======  技术指标层  ======
+# region ======    技术指标    ======
 class IndSMA:
     @classmethod
     def calc(cls, bars: list, periods: list):
@@ -376,7 +430,7 @@ class IndMACD:
 
 
 # endregion
-# region ======  策略逻辑层  ======
+# region ======    规则策略    ======
 class Stg:
     @staticmethod
     def match(mkt: Market) -> bool:
@@ -384,63 +438,67 @@ class Stg:
         return False
 
     @staticmethod
-    def apply(mkt: Market) -> ModAct:
+    def react(mkt: Market) -> ModAct:
         """应用策略"""
         return ModAct("")
 
 
-class StgBullTrend(Stg):
+class StgBullMain(Stg):
     @staticmethod
     def match(mkt: Market) -> bool:
         return False
 
     @staticmethod
-    def apply(mkt: Market) -> ModAct:
+    def react(mkt: Market) -> ModAct:
         return ModAct("")
 
 
-class StgBullDecay(Stg):
+class StgBullFade(Stg):
     @staticmethod
     def match(mkt: Market) -> bool:
         return False
 
     @staticmethod
-    def apply(mkt: Market) -> ModAct:
+    def react(mkt: Market) -> ModAct:
         return ModAct("")
 
 
-class StgBearTrend(Stg):
+class StgBearMain(Stg):
     @staticmethod
     def match(mkt: Market) -> bool:
         return False
 
     @staticmethod
-    def apply(mkt: Market) -> ModAct:
+    def react(mkt: Market) -> ModAct:
         return ModAct("")
 
 
-class StgBearDecay(Stg):
+class StgBearFade(Stg):
     @staticmethod
     def match(mkt: Market) -> bool:
         return False
 
     @staticmethod
-    def apply(mkt: Market) -> ModAct:
+    def react(mkt: Market) -> ModAct:
         return ModAct("")
 
 
-class StgRangeWave(Stg):
+class StgBandWave(Stg):
     @staticmethod
     def match(mkt: Market) -> bool:
         return False
 
     @staticmethod
-    def apply(mkt: Market) -> ModAct:
+    def react(mkt: Market) -> ModAct:
         return ModAct("")
+
+
+class GridRule:
+    pass
 
 
 # endregion
-# region ======  环境和配置  ======
+# region ======    运行状态    ======
 class Env:
     markets: dict[str, Market] = {}  # 股票行情
     in_ptrade: bool = False  # 是否ptrade环境
@@ -450,20 +508,21 @@ class RunCtx:
     __slots__ = ('state', 'avl_vol_thr', 'vol_ma20', 'settle')
 
     def __init__(self):
-        self.state: State = State.INIT  # 当前趋势状态
+        self.state: State = State.IDLE_INIT  # 当前趋势状态
         self.avl_vol_thr = None  # AVL成交量门槛
         self.vol_ma20 = None  # 最近20日交易量日均值
         self.settle = 'T+1'  # 交收制度：T+1，T+0
 
 
 # endregion
-# region ======  行情和交易  ======
+# region ======    调度引擎    ======
 class Market:
     def __init__(self, symbol: str):
         self.symbol: str = symbol  # 股票代码
         self.dayBus: list[ModBar] = []  # 日线数据
         self.minBus: list[ModBar] = []  # 分钟数据
         self.dayBar: ModBar | None = None  # 当前日K
+        self.netBox: ModNet | None = None  # 网格区间
         self.curPos: ModPos | None = None  # 当前持仓
         self.runCtx: RunCtx | None = None  # 上下文数据
 
@@ -524,37 +583,37 @@ class Solver:
 class Runner:
     breakers: list[type[Stg]] = []
     stg_dict: dict[State, type[Stg]] = {
-        State.BULL_TREND: StgBullTrend,
-        State.BULL_DECAY: StgBullDecay,
-        State.BEAR_TREND: StgBearTrend,
-        State.BEAR_DECAY: StgBearDecay,
-        State.RANGE_WAVE: StgRangeWave,
+        State.BULL_MAIN: StgBullMain,
+        State.BULL_FADE: StgBullFade,
+        State.BEAR_MAIN: StgBearMain,
+        State.BEAR_FADE: StgBearFade,
+        State.BAND_WAVE: StgBandWave,
     }
 
     @classmethod
     def sync(cls, mkt: Market) -> None:
         """判断当前行情状态，并更新"""
         cur_state = mkt.runCtx.state
-        if cur_state == State.DONE:
+        if cur_state == State.IDLE_DONE:
             return
         cur_time = mkt.minBus[-1].raw.datetime
-        if cur_state != State.INIT and cur_time.minute % 15 != 0:
+        if cur_state != State.IDLE_INIT and cur_time.minute % 15 != 0:
             return
         new_state = cls._eval_state(mkt)
-        if cur_time.minute % 30 == 0 or new_state == State.BEAR_TREND:
+        if cur_time.minute % 30 == 0 or new_state == State.BEAR_MAIN:
             cls._sync_state(mkt, new_state)
 
     @classmethod
     def eval(cls, mkt: Market) -> ModAct:
         """运行策略，返回交易动作"""
         cur_state = mkt.runCtx.state
-        if cur_state == State.DONE:
+        if cur_state == State.IDLE_DONE:
             return ModAct(mkt.symbol)
 
         # 熔断策略
         for breaker in cls.breakers:
             if breaker.match(mkt):
-                action = breaker.apply(mkt)
+                action = breaker.react(mkt)
                 cls._sync_state(mkt, action.next_state)
                 return action
 
@@ -562,19 +621,19 @@ class Runner:
         stg = cls.stg_dict.get(cur_state)
         if stg is None:
             return ModAct(mkt.symbol)
-        return stg.apply(mkt)
+        return stg.react(mkt)
 
     @classmethod
     def _eval_state(cls, mkt: Market):
-        if StgBullTrend.match(mkt):
-            return State.BULL_TREND
-        if StgBullDecay.match(mkt):
-            return State.BULL_DECAY
-        if StgBearTrend.match(mkt):
-            return State.BEAR_TREND
-        if StgBearDecay.match(mkt):
-            return State.BEAR_DECAY
-        return State.RANGE_WAVE
+        if StgBullMain.match(mkt):
+            return State.BULL_MAIN
+        if StgBullFade.match(mkt):
+            return State.BULL_FADE
+        if StgBearMain.match(mkt):
+            return State.BEAR_MAIN
+        if StgBearFade.match(mkt):
+            return State.BEAR_FADE
+        return State.BAND_WAVE
 
     @staticmethod
     def _sync_state(mkt: Market, new_state: State | None):
@@ -634,15 +693,16 @@ class Trader:
 
 
 # endregion
-# region ====== PTrade 环境 ======
+# region ======    平台入口    ======
 def initialize(context):
     """启动时执行一次"""
+    Env.in_ptrade = callable(globals().get("set_universe"))
+    run_interval(context, handle_tick, seconds=3)
     pass
 
 
 def before_trading_start(context, data):
     """每天交易开始之前执行一次"""
-    Env.in_ptrade = callable(globals().get("set_universe"))
     positions = context.portfolio.positions
     all_codes = list(positions.keys())
     set_universe(all_codes)
@@ -669,6 +729,10 @@ def handle_data(context, data):
         Solver.calc(market)
         Runner.sync(market)
         Trader.exec(Runner.eval(market))
+
+
+def handle_tick(context):
+    """设定周期触发执行"""
 
 
 def after_trading_end(context, data):
