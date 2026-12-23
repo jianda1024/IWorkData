@@ -33,22 +33,20 @@ class State(Enum):
 
 
 class OptLog:
-    _parts = []
+    def __init__(self, *parts):
+        self._parts = list(map(str, parts))
 
-    @classmethod
-    def add(cls, text: str):
-        cls._parts.append(str(text))
-        return cls
+    def add(self, *parts):
+        self._parts.extend(map(str, parts))
+        return self
 
-    @classmethod
-    def send(cls):
-        if not cls._parts: return
-        msg = " | ".join(cls._parts)
-        if Env.in_ptrade:
-            log.info(msg)
-        else:
-            print(msg)
-        cls._parts.clear()
+    def clear(self):
+        self._parts.clear()
+
+    def __del__(self):
+        if self._parts:
+            msg = " | ".join(self._parts)
+            log.info(msg) if Env.in_ptrade else print(msg)
 
 
 class JsonStore:
@@ -72,7 +70,21 @@ class JsonStore:
         cls._write()
 
     @classmethod
+    def update(cls, symbol: str, **fields):
+        if fields:
+            cls._data.setdefault(symbol, {}).update(fields)
+            cls._write()
+
+    @classmethod
+    def delete(cls, symbol: str):
+        if symbol in cls._data:
+            del cls._data[symbol]
+            cls._write()
+
+    @classmethod
     def _read(cls):
+        if not cls._path:
+            return
         try:
             with open(cls._path, "r", encoding="utf-8") as f:
                 cls._data = json.load(f)
@@ -81,28 +93,35 @@ class JsonStore:
 
     @classmethod
     def _write(cls):
-        tmp = cls._path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(cls._data, f, ensure_ascii=False, indent=4)
-        os.replace(tmp, cls._path)
+        if not cls._path:
+            OptLog("[JsonStore] 尚未初始化")
+            return
+        try:
+            tmp = cls._path + ".tmp"
+            txt = json.dumps(cls._data, ensure_ascii=False, indent=4)
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(txt)
+            os.replace(tmp, cls._path)
+        except OSError as e:
+            OptLog(f"[JsonStore] 写入识别：{e}")
 
 
 # endregion
 # region ======    数据模型    ======
 class ModBar:
     __slots__ = ('datetime', 'raw',
-                 'sma', 'macd', 'atr',
-                 'avl', 'obv', 'kma'
+                 'kma', 'sma', 'macd',
+                 'atr', 'obv', 'vwap',
                  )
 
     def __init__(self, bar):
         self.raw = ModRaw(bar)
         self.sma: dict[int, float] = {}
         self.kma: ModKMA | None = None
-        self.avl: ModAVL | None = None
         self.atr: ModATR | None = None
         self.obv: ModOBV | None = None
         self.macd: ModMACD | None = None
+        self.vwap: ModVWAP | None = None
 
 
 class ModRaw:
@@ -125,6 +144,16 @@ class ModRaw:
         self.close = round(float(bar.close), 3)
         self.high = round(max(self.high, float(bar.high)), 3)
         self.low = round(min(self.low, float(bar.low)), 3)
+
+
+class ModTip:
+    __slots__ = ('open', 'price', 'pre_close', 'trade_status')
+
+    def __init__(self, tick: dict):
+        self.open = round(float(tick['open_px']), 3)  # 今日开盘价
+        self.price = round(float(tick['last_px']), 3)  # 最新成交价
+        self.pre_close = round(float(tick['preclose_px']), 3)  # 昨日收盘价
+        self.trade_status = tick['trade_status']  # 交易状态
 
 
 class ModNet:
@@ -224,13 +253,6 @@ class ModATR(NamedTuple):
     val: float = 0.0  # 平均真实波幅
 
 
-class ModAVL(NamedTuple):
-    sum_money: float = 0.0  # 当日成交额总和
-    sum_volume: float = 0.0  # 当日成交量总和
-    win_vwap: float = 0.0  # 目标成交量：成交量加权平均价
-    acc_vwap: float = 0.0  # 当日：成交量加权平均价
-
-
 class ModOBV(NamedTuple):
     val: float = 0.0  # OBV 累积值
     ema: float = 0.0  # OBV 的均线
@@ -242,6 +264,13 @@ class ModMACD(NamedTuple):
     dif: float = 0.0
     dea: float = 0.0
     val: float = 0.0
+
+
+class ModVWAP(NamedTuple):
+    sum_money: float = 0.0  # 当日累计成交额
+    sum_volume: float = 0.0  # 当日累计成交量
+    vema: float = 0.0  # 滚动量窗：量能自适应均价
+    vwap: float = 0.0  # 当日累计：成交量加权平均价
 
 
 # endregion
@@ -290,33 +319,6 @@ class IndKMA:
         est_price = prev.est_price + gran * (close - prev.est_price)
         post_cov = (1.0 - gran) * pred_cov
         bar.kma = ModKMA(est_price=est_price, post_cov=post_cov, base_atr=base_atr)
-
-
-class IndAVL:
-    @classmethod
-    def calc(cls, bars: list, ctx: RunCtx, max_bars: int = 60):
-        if not bars: return
-        bar = bars[-1]
-
-        win_money = 0.0
-        win_volume = 0.0
-        vol_window = ctx.avl_vol_thr
-        for b in reversed(bars[-max_bars:]):
-            win_money += b.raw.money
-            win_volume += b.raw.volume
-            if win_volume >= vol_window > 0:
-                break
-        win_vwap = round(win_money / win_volume, 3) if win_volume > 0 else bar.raw.close
-
-        if len(bars) == 1:
-            sum_money = bar.raw.money
-            sum_volume = bar.raw.volume
-        else:
-            pre_avl = bars[-2].avl
-            sum_money = pre_avl.sum_money + bar.raw.money
-            sum_volume = pre_avl.sum_volume + bar.raw.volume
-        acc_vwap = round(sum_money / sum_volume, 3) if sum_volume > 0 else bar.raw.close
-        bar.avl = ModAVL(sum_money=sum_money, sum_volume=sum_volume, win_vwap=win_vwap, acc_vwap=acc_vwap)
 
 
 class IndATR:
@@ -376,9 +378,17 @@ class IndOBV:
         mult_table = cls.T0_MULT if ctx.settle == 'T+0' else cls.T1_MULT
         multiplier = mult_table.get(key, 1.0)
 
-        est_vol = multiplier * bar.raw.volume
-        if multiplier > 2.0 and ctx.vol_ma20 > 0:
-            est_vol = min(est_vol, 2.5 * ctx.vol_ma20)
+        # 动态阻尼混合预估
+        cur_vol = bar.raw.volume
+        if multiplier > 1.0 and ctx.adv20 > 0:
+            progress = 1.0 / multiplier
+            rel_vol = cur_vol / (ctx.adv20 * progress)
+            damping = 0.3 + 0.3 * progress
+            future_mult = 1.0 + damping * (rel_vol - 1.0)
+            future_mult = max(0.5, min(future_mult, 2.5))
+            est_vol = cur_vol + ctx.adv20 * (1.0 - progress) * future_mult
+        else:
+            est_vol = multiplier * cur_vol
         cls._update(bars, est_vol, period)
 
     @classmethod
@@ -397,6 +407,7 @@ class IndOBV:
 
     @staticmethod
     def _clv(pre_close: float, raw: ModRaw):
+        # 计算加权系数[-1,1]，以多大比例、向哪个方向计入OBV
         true_high = max(raw.high, pre_close)
         true_low = min(raw.low, pre_close)
         true_amp = true_high - true_low
@@ -427,6 +438,31 @@ class IndMACD:
         dea = pre_macd.dea + (2.0 / (sign_period + 1) * (dif - pre_macd.dea))
         val = round((dif - dea) * 2.0, 4)
         bar.macd = ModMACD(fast=fast, slow=slow, dif=dif, dea=dea, val=val)
+
+
+class IndVWAP:
+    @classmethod
+    def calc(cls, bars: list, ctx: RunCtx):
+        if not bars:
+            return
+        bar = bars[-1]
+        raw = bar.raw
+        bar_vwap = (raw.money / raw.volume) if raw.volume > 0 else raw.close
+        if len(bars) == 1:
+            init_price = round(bar_vwap, 3)
+            bar.vwap = ModVWAP(raw.money, raw.volume, init_price, init_price)
+            return
+
+        alpha = 0.0
+        pre = bars[-2].vwap
+        sum_money = pre.sum_money + raw.money
+        sum_volume = pre.sum_volume + raw.volume
+        vol_threshold = ctx.adv20 / 240 * 30
+        if vol_threshold > 0 and raw.volume > 0:
+            alpha = min(raw.volume / vol_threshold, 1.0)
+        vema = round(alpha * bar_vwap + (1.0 - alpha) * pre.vema, 3)
+        vwap = round(sum_money / sum_volume, 3) if sum_volume > 0 else raw.close
+        bar.vwap = ModVWAP(sum_money, sum_volume, vema, vwap)
 
 
 # endregion
@@ -498,50 +534,7 @@ class GridRule:
 
 
 # endregion
-# region ======    运行状态    ======
-class Env:
-    markets: dict[str, Market] = {}  # 股票行情
-    in_ptrade: bool = False  # 是否ptrade环境
-
-
-class RunCtx:
-    __slots__ = ('state', 'avl_vol_thr', 'vol_ma20', 'settle')
-
-    def __init__(self):
-        self.state: State = State.IDLE_INIT  # 当前趋势状态
-        self.avl_vol_thr = None  # AVL成交量门槛
-        self.vol_ma20 = None  # 最近20日交易量日均值
-        self.settle = 'T+1'  # 交收制度：T+1，T+0
-
-
-# endregion
 # region ======    调度引擎    ======
-class Market:
-    def __init__(self, symbol: str):
-        self.symbol: str = symbol  # 股票代码
-        self.dayBus: list[ModBar] = []  # 日线数据
-        self.minBus: list[ModBar] = []  # 分钟数据
-        self.dayBar: ModBar | None = None  # 当前日K
-        self.netBox: ModNet | None = None  # 网格区间
-        self.curPos: ModPos | None = None  # 当前持仓
-        self.runCtx: RunCtx | None = None  # 上下文数据
-
-    def init(self, day_df: pd.DataFrame):
-        self.runCtx = RunCtx()
-        for _, row in day_df.iterrows():
-            self.dayBus.append(ModBar(row))
-        return self
-
-    def push(self, pos, bar):
-        self.minBus.append(ModBar(bar))
-        if self.dayBar is None:
-            self.dayBar = ModBar(bar)
-            self.curPos = ModPos(pos)
-        else:
-            self.dayBar.raw.agg(bar)
-            self.curPos.update(pos)
-
-
 class Solver:
     @classmethod
     def init(cls, mkt: Market):
@@ -549,10 +542,8 @@ class Solver:
         for bar in mkt.dayBus:
             bars.append(bar)
             cls.calc_day(bars)
-        # 上下文
         ctx = mkt.runCtx
-        ctx.vol_ma20 = sum(bar.raw.volume for bar in bars[-20:]) / min(len(bars), 20)
-        ctx.avl_vol_thr = ctx.vol_ma20 / 240 * 30
+        ctx.adv20 = sum(bar.raw.volume for bar in bars[-20:]) / min(len(bars), 20)
 
     @classmethod
     def calc(cls, mkt: Market):
@@ -561,23 +552,31 @@ class Solver:
         bar = mkt.minBus[-1]
         if bar.raw.datetime.minute % 15 == 0:
             bars = [*mkt.dayBus, mkt.dayBar]
-            cls.calc_day(bars)
+            cls.calc_today(bars, mkt.runCtx)
+
+    @staticmethod
+    def calc_min(mkt: Market):
+        bars = mkt.minBus
+        IndATR.calc(bars, 14)
+        IndVWAP.calc(bars, mkt.runCtx)
+        IndKMA.calc(bars)
+        IndMACD.calc(bars, 12, 26, 9)
+        IndOBV.calc(bars, 20)
 
     @staticmethod
     def calc_day(bars: list):
         IndATR.calc(bars, 14)
         IndKMA.calc(bars)
         IndSMA.calc(bars, [10, 20, 30, 60])
-        IndOBV.calc(bars, 20)
         IndMACD.calc(bars, 12, 26, 9)
 
     @staticmethod
-    def calc_min(mkt: Market):
-        bars = mkt.minBus
+    def calc_today(bars: list, ctx: RunCtx):
         IndATR.calc(bars, 14)
-        IndAVL.calc(bars, mkt.runCtx)
         IndKMA.calc(bars)
+        IndSMA.calc(bars, [10, 20, 30, 60])
         IndMACD.calc(bars, 12, 26, 9)
+        IndOBV.calc_today(bars, ctx, 20)
 
 
 class Runner:
@@ -641,9 +640,7 @@ class Runner:
         if new_state is None or cur_state == new_state:
             return
         mkt.runCtx.state = new_state
-        OptLog.add(f"[{mkt.symbol:<9}]")
-        OptLog.add(f"status: {cur_state} -> {new_state}")
-        OptLog.send()
+        OptLog(f"[{mkt.symbol:<9}]", f"status: {cur_state} -> {new_state}")
 
 
 class Trader:
@@ -657,11 +654,11 @@ class Trader:
         else:
             cls._exec_test(act)
         if act.remark:
-            OptLog.add(f"[{act.code:<9}]")
-            OptLog.add(f"mode={act.mode.name:<6}")
-            OptLog.add(f"value={act.value:>8.1f}")
-            OptLog.add(act.remark)
-            OptLog.send()
+            lg = OptLog()
+            lg.add(f"[{act.code:<9}]")
+            lg.add(f"mode={act.mode.name:<6}")
+            lg.add(f"value={act.value:>8.1f}")
+            lg.add(act.remark)
 
     @classmethod
     def _exec_test(cls, action: ModAct):
@@ -693,10 +690,70 @@ class Trader:
 
 
 # endregion
+# region ======    运行数据    ======
+class Env:
+    markets: dict[str, Market] = {}  # 股票行情
+    in_ptrade: bool = False  # 是否ptrade环境
+
+    @classmethod
+    def clear(cls):
+        cls.markets.clear()
+
+
+class RunCtx:
+    __slots__ = ('state', 'adv20', 'settle')
+
+    def __init__(self):
+        self.state: State = State.IDLE_INIT  # 当前趋势状态
+        self.adv20: float = 0.0  # 最近20日交易量日均值
+        self.settle: str = 'T+1'  # 交收制度：T+1，T+0
+
+
+class Market:
+    def __init__(self, symbol: str):
+        self.symbol: str = symbol  # 股票代码
+        self.dayBus: list[ModBar] = []  # 日线数据
+        self.minBus: list[ModBar] = []  # 分钟数据
+        self.dayBar: ModBar | None = None  # 当前日K
+        self.netBox: ModNet | None = None  # 网格区间
+        self.curPos: ModPos | None = None  # 当前持仓
+        self.runCtx: RunCtx | None = None  # 上下文数据
+
+    def init(self, day_df: pd.DataFrame):
+        self.runCtx = RunCtx()
+        for _, row in day_df.iterrows():
+            self.dayBus.append(ModBar(row))
+        return self
+
+    def push(self, pos, bar):
+        self.minBus.append(ModBar(bar))
+        if self.dayBar is None:
+            self.dayBar = ModBar(bar)
+            self.curPos = ModPos(pos)
+        else:
+            self.dayBar.raw.agg(bar)
+            self.curPos.update(pos)
+
+    def push_tick(self, tick: dict):
+        if not tick:
+            return
+        tip = ModTip(tick)
+        if tip.trade_status != 'TRADE' or tip.price <= 0.0:
+            return
+        if self.netBox is None:
+            base_price = JsonStore.get(self.symbol, 'base_price', tip.open)
+            self.netBox = ModNet(base_price)
+        self.netBox.update(tip.price)
+
+    def mark_grid(self, price):
+        self.netBox = ModNet(price)
+        JsonStore.set(self.symbol, 'base_price', price)
+
+
+# endregion
 # region ======    平台入口    ======
 def initialize(context):
     """启动时执行一次"""
-    Env.in_ptrade = callable(globals().get("set_universe"))
     run_interval(context, handle_tick, seconds=3)
     pass
 
@@ -705,7 +762,10 @@ def before_trading_start(context, data):
     """每天交易开始之前执行一次"""
     positions = context.portfolio.positions
     all_codes = list(positions.keys())
-    set_universe(all_codes)
+    Env.symbols.extend(all_codes)
+    set_universe(Env.symbols)
+    Env.in_ptrade = callable(globals().get("set_universe"))
+
     day_history = get_history(250, frequency='1d', security_list=all_codes, fq='dypre')
     for code in all_codes:
         day_df = day_history.query(f'code in ["{code}"]')
@@ -733,10 +793,17 @@ def handle_data(context, data):
 
 def handle_tick(context):
     """设定周期触发执行"""
+    snapshot = get_snapshot(Env.symbols)
+    if not snapshot:
+        return
+    for symbol, market in Env.markets.items():
+        tick = snapshot.get(symbol)
+        market.push_tick(tick)
 
 
 def after_trading_end(context, data):
     """每天交易结束之后执行一次"""
+    Env.clear()
     pass
 
 # endregion
