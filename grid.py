@@ -11,9 +11,9 @@ import pandas as pd
 if TYPE_CHECKING:
     log: Any
     set_universe = get_history = lambda *a, **kw: Any
+    run_interval = get_snapshot = lambda *a, **kw: Any
     cancel_order = get_open_orders = lambda *a, **kw: Any
     order_market = order_value = order = lambda *a, **kw: Any
-    run_interval = lambda *a, **kw: Any
 
 
 class Mode(Enum):
@@ -125,22 +125,22 @@ class ModBar:
 
 
 class ModRaw:
-    __slots__ = ('datetime', 'volume', 'money', 'price', 'open', 'high', 'low', 'close')
+    __slots__ = ('datetime', 'vol', 'amt', 'price', 'open', 'high', 'low', 'close')
 
     def __init__(self, bar):
         self.datetime = bar.datetime
-        self.volume = round(float(bar.volume), 3)  # 交易量
-        self.money = round(float(bar._base.money), 3)  # 交易金额
         self.price = round(float(bar.price), 3)  # 最新价
         self.close = round(float(bar.close), 3)  # 收盘价
         self.open = round(float(bar.open), 3)  # 开盘价
         self.high = round(float(bar.high), 3)  # 最高价
         self.low = round(float(bar.low), 3)  # 最低价
+        self.vol = round(float(bar.volume), 3)  # 成交量
+        self.amt = round(float(bar._base.money), 3)  # 交易额
 
     def agg(self, bar):
         self.datetime = bar.datetime
-        self.volume = round(self.volume + float(bar.volume), 3)
-        self.money = round(self.money + float(bar._base.money), 3)
+        self.vol = round(self.vol + float(bar.volume), 3)
+        self.amt = round(self.amt + float(bar._base.money), 3)
         self.close = round(float(bar.close), 3)
         self.high = round(max(self.high, float(bar.high)), 3)
         self.low = round(min(self.low, float(bar.low)), 3)
@@ -267,8 +267,8 @@ class ModMACD(NamedTuple):
 
 
 class ModVWAP(NamedTuple):
-    sum_money: float = 0.0  # 当日累计成交额
-    sum_volume: float = 0.0  # 当日累计成交量
+    sum_vol: float = 0.0  # 当日累计成交量
+    sum_amt: float = 0.0  # 当日累计成交额
     vema: float = 0.0  # 滚动量窗：量能自适应均价
     vwap: float = 0.0  # 当日累计：成交量加权平均价
 
@@ -366,7 +366,7 @@ class IndOBV:
     def calc(cls, bars: list, period: int = 20):
         if not bars:
             return
-        vol = bars[-1].raw.volume
+        vol = bars[-1].raw.vol
         cls._update(bars, vol, period)
 
     @classmethod
@@ -379,7 +379,7 @@ class IndOBV:
         multiplier = mult_table.get(key, 1.0)
 
         # 动态阻尼混合预估
-        cur_vol = bar.raw.volume
+        cur_vol = bar.raw.vol
         if multiplier > 1.0 and ctx.adv20 > 0:
             progress = 1.0 / multiplier
             rel_vol = cur_vol / (ctx.adv20 * progress)
@@ -392,16 +392,16 @@ class IndOBV:
         cls._update(bars, est_vol, period)
 
     @classmethod
-    def _update(cls, bars: list, volume: float, period: int):
+    def _update(cls, bars: list, vol: float, period: int):
         bar = bars[-1]
         raw = bar.raw
         if len(bars) == 1:
-            val = cls._clv(raw.open, raw) * volume
+            val = cls._clv(raw.open, raw) * vol
             bar.obv = ModOBV(val=val, ema=val)
             return
 
         pre = bars[-2]
-        val = pre.obv.val + cls._clv(pre.raw.close, raw) * volume
+        val = pre.obv.val + cls._clv(pre.raw.close, raw) * vol
         ema = pre.obv.ema + (2.0 / (period + 1)) * (val - pre.obv.ema)
         bar.obv = ModOBV(val=val, ema=ema)
 
@@ -447,22 +447,22 @@ class IndVWAP:
             return
         bar = bars[-1]
         raw = bar.raw
-        bar_vwap = (raw.money / raw.volume) if raw.volume > 0 else raw.close
+        bar_vwap = (raw.amt / raw.vol) if raw.vol > 0 else raw.close
         if len(bars) == 1:
             init_price = round(bar_vwap, 3)
-            bar.vwap = ModVWAP(raw.money, raw.volume, init_price, init_price)
+            bar.vwap = ModVWAP(raw.amt, raw.vol, init_price, init_price)
             return
 
         alpha = 0.0
         pre = bars[-2].vwap
-        sum_money = pre.sum_money + raw.money
-        sum_volume = pre.sum_volume + raw.volume
+        sum_amt = pre.sum_amt + raw.amt
+        sum_vol = pre.sum_vol + raw.vol
         vol_threshold = ctx.adv20 / 240 * 30
-        if vol_threshold > 0 and raw.volume > 0:
-            alpha = min(raw.volume / vol_threshold, 1.0)
+        if vol_threshold > 0 and raw.vol > 0:
+            alpha = min(raw.vol / vol_threshold, 1.0)
         vema = round(alpha * bar_vwap + (1.0 - alpha) * pre.vema, 3)
-        vwap = round(sum_money / sum_volume, 3) if sum_volume > 0 else raw.close
-        bar.vwap = ModVWAP(sum_money, sum_volume, vema, vwap)
+        vwap = round(sum_amt / sum_vol, 3) if sum_vol > 0 else raw.close
+        bar.vwap = ModVWAP(sum_amt, sum_vol, vema, vwap)
 
 
 # endregion
@@ -543,7 +543,7 @@ class Solver:
             bars.append(bar)
             cls.calc_day(bars)
         ctx = mkt.runCtx
-        ctx.adv20 = sum(bar.raw.volume for bar in bars[-20:]) / min(len(bars), 20)
+        ctx.adv20 = sum(bar.raw.vol for bar in bars[-20:]) / min(len(bars), 20)
 
     @classmethod
     def calc(cls, mkt: Market):
@@ -698,6 +698,10 @@ class Env:
     @classmethod
     def clear(cls):
         cls.markets.clear()
+
+
+class Var:
+    base_money = 20000.0  # 基础资金
 
 
 class RunCtx:
