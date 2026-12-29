@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+from argparse import Namespace as NS
 from enum import Enum
 from typing import NamedTuple, TYPE_CHECKING, Any
 
@@ -23,13 +25,13 @@ class Mode(Enum):
 
 
 class State(Enum):
-    IDLE_INIT = "Idle_Init"  # 初始状态
-    IDLE_DONE = "Idle_Done"  # 结束状态
-    BULL_MAIN = "Bull_Main"  # 多头趋势
-    BULL_FADE = "Bull_Fade"  # 多头衰竭
-    BEAR_MAIN = "Bear_Main"  # 空头趋势
-    BEAR_FADE = "Bear_Fade"  # 空头衰竭
-    BAND_WAVE = "Band_Wave"  # 区间震荡
+    IDLE_INIT = -1  # 初始状态
+    IDLE_DONE = -2  # 结束状态
+    BEAR_MAIN = 0  # 空头趋势
+    BEAR_FADE = 1  # 空头衰竭
+    BAND_WAVE = 2  # 区间震荡
+    BULL_FADE = 3  # 多头衰竭
+    BULL_MAIN = 4  # 多头趋势
 
 
 class OptLog:
@@ -533,6 +535,101 @@ class GridRule:
     pass
 
 
+class PosCtrlRule:
+    # ========== 【波动率策略：防御型 / 均衡型 / 进攻型】 ==========
+    # max_atr百分比波幅上限阈值、budget日度总风险预算、pace推进节奏乘数、targets对应State(0~4)目标仓位
+    defense = NS(max_atr=0.012, budget=0.010, pace=1.10, targets=(0.00, 0.35, 0.60, 0.75, 0.90))
+    neutral = NS(max_atr=0.020, budget=0.008, pace=1.00, targets=(0.00, 0.25, 0.50, 0.65, 0.85))
+    offense = NS(max_atr=0.300, budget=0.005, pace=0.85, targets=(0.00, 0.15, 0.30, 0.40, 0.70))
+
+    # ==================== 【通用控制参数】 ====================
+    boost = 0.50  # 加速收敛系数
+    deadband = 0.025  # 调仓死区
+    sensitivity = 3.0  # 非线性曲线误差灵敏度系数
+    nodes_per_day = 6  # 每日调仓节点总数
+    min_atr_floor = 0.005  # 最低日波幅保护下限
+    vol_surge_ratio = 1.5  # 放量判定阈值
+
+    def __init__(self, **kwargs):
+        for key, value in kwargs.items():
+            if hasattr(self, key):
+                setattr(self, key, value)
+
+    def calc(self, mkt: Market) -> float:
+        cur_state = mkt.runCtx.state
+        sma10 = mkt.dayBar.sma[10]
+        if cur_state.value < 0 or not sma10:
+            return 0.0
+
+        # 计算实时仓位缺口
+        atr_pct = mkt.atr / sma10
+        cfg = self._match_style(atr_pct)
+        cur_pos = mkt.curPos.total_value / Var.base_funds
+        cur_gap = cfg.targets[cur_state.value] - cur_pos
+        abs_gap = abs(cur_gap)
+        if abs_gap < self.deadband:
+            return 0.0
+        if cur_gap > 0:
+            return self._calc_buy_amount(mkt, cfg, abs_gap, atr_pct)
+        return self._calc_sell_amount(mkt, cfg, abs_gap)
+
+    def _calc_buy_amount(self, mkt: Market, cfg: NS, abs_gap: float, atr_pct: float) -> float:
+        """计算加仓金额"""
+        cur_val = mkt.curPos.total_value
+        cur_pos = cur_val / Var.base_funds
+        buy_min = min(0.08 * cfg.pace, 0.50)  # 最小推进比例
+        buy_max = min(0.25 * cfg.pace, 0.80)  # 最大推进比例
+
+        # 【加速】残值收敛加速
+        is_boost = self._is_vol_surge(mkt) or mkt.runCtx.state == State.BULL_MAIN
+        boost = self.boost if is_boost else 0.0
+
+        # 【油门】非线性油门，远快近慢
+        alpha = buy_min + (buy_max - buy_min) * math.tanh(self.sensitivity * abs_gap)
+        alpha = alpha + boost * (buy_max - alpha)
+
+        # 【刹车】安全加仓上限
+        budget = (cfg.budget / math.sqrt(self.nodes_per_day)) * (1.0 + boost)
+        vol_cap = budget / max(self.min_atr_floor, atr_pct)
+
+        # 计算加仓金额
+        step = min(alpha * abs_gap, vol_cap)
+        next_pos = min(cur_pos + step, 1.0)
+        return round(Var.base_funds * next_pos - cur_val)
+
+    def _calc_sell_amount(self, mkt: Market, cfg: NS, abs_gap: float) -> float:
+        """计算减仓金额"""
+        cur_val = mkt.curPos.total_value
+        cur_pos = cur_val / Var.base_funds
+        sell_min = min(0.35 * cfg.pace, 0.90)  # 最小推进比例
+        sell_max = min(0.85 * cfg.pace, 1.00)  # 最大推进比例
+
+        # 【加速】残值收敛加速
+        is_boost = self._is_vol_surge(mkt) or mkt.runCtx.state == State.BEAR_MAIN
+        boost = self.boost if is_boost else 0.0
+
+        # 【油门】非线性油门，远快近慢
+        alpha = sell_min + (sell_max - sell_min) * math.tanh(self.sensitivity * abs_gap)
+        alpha = alpha + boost * (1.0 - alpha)
+
+        # 计算减仓金额
+        step = min(alpha * abs_gap, 1.0)
+        next_pos = max(cur_pos - step, 0.0)
+        return round(Var.base_funds * next_pos - cur_val)
+
+    def _match_style(self, atr_pct):
+        if atr_pct <= self.defense.max_atr:
+            return self.defense
+        if atr_pct <= self.neutral.max_atr:
+            return self.neutral
+        return self.offense
+
+    def _is_vol_surge(self, mkt):
+        adv20 = mkt.runCtx.adv20
+        est_vol = mkt.dayBar.obv.est_vol
+        return adv20 > 0 and (est_vol / adv20) >= self.vol_surge_ratio
+
+
 # endregion
 # region ======    调度引擎    ======
 class Solver:
@@ -701,7 +798,7 @@ class Env:
 
 
 class Var:
-    base_money = 20000.0  # 基础资金
+    base_funds = 20000.0  # 基础资金
 
 
 class RunCtx:
