@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 import math
 import os
-from argparse import Namespace as NS
 from enum import Enum
-from typing import NamedTuple, TYPE_CHECKING, Any
+from types import SimpleNamespace as Nspace
+from typing import Any, NamedTuple, TYPE_CHECKING
 
 import pandas as pd
 
@@ -340,7 +340,7 @@ class IndATR:
         pre_atr = pre.atr
         tr = max(raw.high - raw.low, abs(raw.high - pre.raw.close), abs(raw.low - pre.raw.close))
 
-        if len(bars) <= period + 1:
+        if len(bars) <= period:
             tr_sum = pre_atr.tr_sum + tr
             val = round(tr_sum / len(bars), 4)
         else:
@@ -531,49 +531,42 @@ class StgBandWave(Stg):
         return ModAct("")
 
 
-class GridRule:
-    pass
-
-
 class PosCtrlRule:
-    # ========== 【波动率策略：防御型 / 均衡型 / 进攻型】 ==========
-    # max_atr百分比波幅上限阈值、budget日度总风险预算、pace推进节奏乘数、targets对应State(0~4)目标仓位
-    defense = NS(max_atr=0.012, budget=0.010, pace=1.10, targets=(0.00, 0.35, 0.60, 0.75, 0.90))
-    neutral = NS(max_atr=0.020, budget=0.008, pace=1.00, targets=(0.00, 0.25, 0.50, 0.65, 0.85))
-    offense = NS(max_atr=0.300, budget=0.005, pace=0.85, targets=(0.00, 0.15, 0.30, 0.40, 0.70))
+    # ========== 【波动率策略：防御型/均衡型/进攻型】 ==========
+    # max_atr波幅上限阈值、budget日度总风险预算、pace推进节奏乘数、targets对应State(0~4)目标仓位
+    defense = Nspace(max_atr=0.012, budget=0.008, pace=1.30, targets=(0.00, 0.35, 0.60, 0.75, 0.90))
+    neutral = Nspace(max_atr=0.020, budget=0.010, pace=1.20, targets=(0.00, 0.25, 0.50, 0.65, 0.80))
+    offense = Nspace(max_atr=0.300, budget=0.012, pace=1.10, targets=(0.00, 0.15, 0.40, 0.55, 0.70))
 
-    # ==================== 【通用控制参数】 ====================
+    # ========== 【通用控制参数】 ==========
     boost = 0.50  # 加速收敛系数
-    deadband = 0.025  # 调仓死区
-    sensitivity = 3.0  # 非线性曲线误差灵敏度系数
-    nodes_per_day = 6  # 每日调仓节点总数
+    deadband = 0.05  # 调仓死区
+    sensitivity = 3.5  # 非线性曲线误差灵敏度系数
+    nodes_per_day = 4  # 每日调仓节点总数
     min_atr_floor = 0.005  # 最低日波幅保护下限
     vol_surge_ratio = 1.5  # 放量判定阈值
 
-    def __init__(self, **kwargs):
-        for key, value in kwargs.items():
-            if hasattr(self, key):
-                setattr(self, key, value)
-
-    def calc(self, mkt: Market) -> float:
+    @classmethod
+    def calc(cls, mkt: Market) -> float:
         cur_state = mkt.runCtx.state
         sma10 = mkt.dayBar.sma[10]
         if cur_state.value < 0 or not sma10:
             return 0.0
 
         # 计算实时仓位缺口
-        atr_pct = mkt.atr / sma10
-        cfg = self._match_style(atr_pct)
+        atr_pct = mkt.dayBar.atr.val / sma10
+        cfg = cls._match_style(atr_pct)
         cur_pos = mkt.curPos.total_value / Var.base_funds
         cur_gap = cfg.targets[cur_state.value] - cur_pos
         abs_gap = abs(cur_gap)
-        if abs_gap < self.deadband:
+        if abs_gap < cls.deadband:
             return 0.0
         if cur_gap > 0:
-            return self._calc_buy_amount(mkt, cfg, abs_gap, atr_pct)
-        return self._calc_sell_amount(mkt, cfg, abs_gap)
+            return cls._calc_buy_amount(mkt, cfg, abs_gap, atr_pct)
+        return cls._calc_sell_amount(mkt, cfg, abs_gap)
 
-    def _calc_buy_amount(self, mkt: Market, cfg: NS, abs_gap: float, atr_pct: float) -> float:
+    @classmethod
+    def _calc_buy_amount(cls, mkt: Market, cfg: Nspace, abs_gap: float, atr_pct: float) -> float:
         """计算加仓金额"""
         cur_val = mkt.curPos.total_value
         cur_pos = cur_val / Var.base_funds
@@ -581,23 +574,24 @@ class PosCtrlRule:
         buy_max = min(0.25 * cfg.pace, 0.80)  # 最大推进比例
 
         # 【加速】残值收敛加速
-        is_boost = self._is_vol_surge(mkt) or mkt.runCtx.state == State.BULL_MAIN
-        boost = self.boost if is_boost else 0.0
+        is_boost = cls._is_vol_surge(mkt) or mkt.runCtx.state == State.BULL_MAIN
+        boost = cls.boost if is_boost else 0.0
 
         # 【油门】非线性油门，远快近慢
-        alpha = buy_min + (buy_max - buy_min) * math.tanh(self.sensitivity * abs_gap)
+        alpha = buy_min + (buy_max - buy_min) * math.tanh(cls.sensitivity * abs_gap)
         alpha = alpha + boost * (buy_max - alpha)
 
         # 【刹车】安全加仓上限
-        budget = (cfg.budget / math.sqrt(self.nodes_per_day)) * (1.0 + boost)
-        vol_cap = budget / max(self.min_atr_floor, atr_pct)
+        budget = (cfg.budget / math.sqrt(cls.nodes_per_day)) * (1.0 + boost)
+        vol_cap = budget / max(cls.min_atr_floor, atr_pct)
 
         # 计算加仓金额
         step = min(alpha * abs_gap, vol_cap)
         next_pos = min(cur_pos + step, 1.0)
         return round(Var.base_funds * next_pos - cur_val)
 
-    def _calc_sell_amount(self, mkt: Market, cfg: NS, abs_gap: float) -> float:
+    @classmethod
+    def _calc_sell_amount(cls, mkt: Market, cfg: Nspace, abs_gap: float) -> float:
         """计算减仓金额"""
         cur_val = mkt.curPos.total_value
         cur_pos = cur_val / Var.base_funds
@@ -605,29 +599,91 @@ class PosCtrlRule:
         sell_max = min(0.85 * cfg.pace, 1.00)  # 最大推进比例
 
         # 【加速】残值收敛加速
-        is_boost = self._is_vol_surge(mkt) or mkt.runCtx.state == State.BEAR_MAIN
-        boost = self.boost if is_boost else 0.0
+        is_boost = cls._is_vol_surge(mkt) or mkt.runCtx.state == State.BEAR_MAIN
+        boost = cls.boost if is_boost else 0.0
 
         # 【油门】非线性油门，远快近慢
-        alpha = sell_min + (sell_max - sell_min) * math.tanh(self.sensitivity * abs_gap)
-        alpha = alpha + boost * (1.0 - alpha)
+        alpha = sell_min + (sell_max - sell_min) * math.tanh(cls.sensitivity * abs_gap)
+        alpha = alpha + boost * (sell_max - alpha)
 
         # 计算减仓金额
         step = min(alpha * abs_gap, 1.0)
         next_pos = max(cur_pos - step, 0.0)
         return round(Var.base_funds * next_pos - cur_val)
 
-    def _match_style(self, atr_pct):
-        if atr_pct <= self.defense.max_atr:
-            return self.defense
-        if atr_pct <= self.neutral.max_atr:
-            return self.neutral
-        return self.offense
+    @classmethod
+    def _match_style(cls, atr_pct):
+        if atr_pct <= cls.defense.max_atr:
+            return cls.defense
+        if atr_pct <= cls.neutral.max_atr:
+            return cls.neutral
+        return cls.offense
 
-    def _is_vol_surge(self, mkt):
+    @classmethod
+    def _is_vol_surge(cls, mkt):
         adv20 = mkt.runCtx.adv20
         est_vol = mkt.dayBar.obv.est_vol
-        return adv20 > 0 and (est_vol / adv20) >= self.vol_surge_ratio
+        return adv20 > 0 and (est_vol / adv20) >= cls.vol_surge_ratio
+
+
+class DynGridRule:
+    # ========== 【波动率策略：防御/稳健/波段/弹性/狂暴】 ==========
+    # max_atr波幅上限阈值、cell单格间隔、cash单格金额、coef波动系数、slope趋势追踪斜率
+    calm = Nspace(max_atr=0.012, cell=0.0100, cash=1000.0, coef=0.12, slope=0.16)
+    mild = Nspace(max_atr=0.018, cell=0.0125, cash=1000.0, coef=0.18, slope=0.24)
+    wave = Nspace(max_atr=0.026, cell=0.0150, cash=1000.0, coef=0.22, slope=0.32)
+    fast = Nspace(max_atr=0.035, cell=0.0175, cash=1000.0, coef=0.26, slope=0.40)
+    fury = Nspace(max_atr=0.300, cell=0.0225, cash=1000.0, coef=0.30, slope=0.48)
+
+    # ========== 【通用控制参数】 ==========
+    max_grids = 5  # 单次触发最大累加格数上限
+    max_buf_ratio = 0.60  # 起步波动缓冲上限比例
+
+    @classmethod
+    def calc(cls, mkt: Market) -> float:
+        """计算网格交易金额"""
+        box = mkt.netBox
+        atr = mkt.dayBar.atr.val
+        sma10 = mkt.dayBar.sma[10]
+        if not box or not sma10:
+            return 0.0
+        cfg = cls._match_style(atr / sma10)
+        grid_step = box.base * cfg.cell
+        upper_line = box.base + grid_step
+        lower_line = box.base - grid_step
+        base_buffer = min(cfg.coef * atr, cls.max_buf_ratio * grid_step)
+
+        # 向上突破后回落卖出
+        if box.cur > box.base and box.high >= upper_line:
+            up_band = base_buffer + cfg.slope * (box.high - upper_line)
+            up_band = min(up_band, grid_step)
+            if box.base + base_buffer <= box.cur <= box.high - up_band:
+                grids = int((box.cur - box.base) / grid_step)
+                grids = min(max(grids, 1), cls.max_grids)
+                return -grids * cfg.cash
+
+        # 向下突破后反弹买入
+        if box.cur < box.base and box.low <= lower_line:
+            dn_band = base_buffer + cfg.slope * (lower_line - box.low)
+            dn_band = min(dn_band, grid_step)
+            if box.base - base_buffer >= box.cur >= box.low + dn_band:
+                grids = int((box.base - box.cur) / grid_step)
+                grids = min(max(grids, 1), cls.max_grids)
+                return grids * cfg.cash
+
+        return 0.0
+
+    @classmethod
+    def _match_style(cls, atr_pct: float):
+        if atr_pct <= cls.calm.max_atr:
+            return cls.calm
+        if atr_pct <= cls.mild.max_atr:
+            return cls.mild
+        if atr_pct <= cls.wave.max_atr:
+            return cls.wave
+        if atr_pct <= cls.fast.max_atr:
+            return cls.fast
+        return cls.fury
 
 
 # endregion
@@ -672,8 +728,8 @@ class Solver:
         IndATR.calc(bars, 14)
         IndKMA.calc(bars)
         IndSMA.calc(bars, [10, 20, 30, 60])
-        IndMACD.calc(bars, 12, 26, 9)
         IndOBV.calc_today(bars, ctx, 20)
+        IndMACD.calc(bars, 12, 26, 9)
 
 
 class Runner:
@@ -820,10 +876,9 @@ class Market:
         self.curPos: ModPos | None = None  # 当前持仓
         self.runCtx: RunCtx | None = None  # 上下文数据
 
-    def init(self, day_df: pd.DataFrame):
+    def init(self, bars):
         self.runCtx = RunCtx()
-        for _, row in day_df.iterrows():
-            self.dayBus.append(ModBar(row))
+        self.dayBus = [ModBar(bar) for bar in bars]
         return self
 
     def push(self, pos, bar):
@@ -869,11 +924,12 @@ def before_trading_start(context, data):
 
     day_history = get_history(250, frequency='1d', security_list=all_codes, fq='dypre')
     for code in all_codes:
-        day_df = day_history.query(f'code in ["{code}"]')
         market = Market(code)
-        market.init(day_df)
-        Solver.init(market)
         Env.markets[code] = market
+        day_data = day_history.query(f'code in ["{code}"]')
+        day_bars = [Nspace(datetime=idx, **row.to_dict()) for idx, row in day_data.iterrows()]
+        market.init(day_bars)
+        Solver.init(market)
 
 
 def handle_data(context, data):
